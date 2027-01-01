@@ -360,17 +360,11 @@ bool sets_intersect(Iter1 first1, Iter1 last1, Iter2 first2, Iter2 last2,
   return false;
 }
 
-/// @brief Merges several sorted ranges into one sorted output range
-/// @tparam Comp The comparison operator every range is sorted by
-/// @tparam OutItr The output iterator type
-/// @tparam ...Args The input range types
-/// @param comp The comparison operator
-/// @param o_it The output iterator the merged elements are written to
-/// @param ...args The sorted input ranges. Each range's iterator must meet
-/// the requirements of LegacyForwardIterator.
-/// @return The output iterator, past the last element written
+namespace details {
+// merge() for two or more ranges, using a heap of the ranges' current
+// positions.
 template <typename Comp, typename OutItr, typename... Args>
-auto merge(Comp comp, OutItr o_it, const Args&... args) {
+auto merge_with_heap(Comp comp, OutItr o_it, const Args&... args) {
   using ItrType = decltype(std::begin(std::get<0>(take_first<1>(args...))));
   using ItrPairType = std::pair<ItrType, ItrType>;
   std::array<ItrPairType, sizeof...(Args)> heap{
@@ -408,6 +402,30 @@ auto merge(Comp comp, OutItr o_it, const Args&... args) {
   o_it = std::copy(remain_begin, remain_end, o_it);
 
   return o_it;
+}
+}  // namespace details
+
+/// @brief Merges several sorted ranges into one sorted output range
+/// @tparam Comp The comparison operator every range is sorted by
+/// @tparam OutItr The output iterator type
+/// @tparam ...Args The input range types
+/// @param comp The comparison operator
+/// @param o_it The output iterator the merged elements are written to
+/// @param ...args The sorted input ranges. Each range's iterator must meet
+/// the requirements of LegacyForwardIterator.
+/// @return The output iterator, past the last element written
+template <typename Comp, typename OutItr, typename... Args>
+auto merge(Comp comp, OutItr o_it, const Args&... args) {
+  if constexpr (sizeof...(Args) == 1) {
+    // One range: nothing to merge, just copy it. Going through the heap
+    // would give the same result, but GCC 15 can't see that the heap loop
+    // never runs for one range, and reports an out-of-bounds access.
+    (void)comp;
+    return std::copy(std::begin(args)..., std::end(args)..., o_it);
+  } else {
+    return details::merge_with_heap(std::move(comp), std::move(o_it),
+                                    args...);
+  }
 }
 
 /// @brief Reports whether every element of one sorted range appears in

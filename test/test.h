@@ -49,6 +49,12 @@ struct SpecMemberCountingFixture : public testing::Test {
       ++call_counts.placement_new_calls;
       return ::operator new(size, b);
     }
+    // The deallocation functions that pair with the operator news above.
+    // Without the first, `delete` on a TestElement used the global operator
+    // delete on memory from the class's operator new, which GCC 15 rejects
+    // (-Wmismatched-new-delete).
+    void operator delete(void* p) { ::operator delete(p); }
+    void operator delete(void* p, void* b) { ::operator delete(p, b); }
     friend bool operator==(const TestElement& l, const TestElement& r) {
       return l.v == r.v;
     }
