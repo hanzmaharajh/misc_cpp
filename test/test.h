@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <stdexcept>
+
 struct SpecMemberCountingFixture : public testing::Test {
   static struct CallCounter {
     size_t constructor_calls = 0;
@@ -104,4 +106,69 @@ struct CopyRecorder {
   size_t move_constructed = 0;
   size_t copy_assigned = 0;
   size_t move_assigned = 0;
+};
+
+// A value type whose constructors can be told to throw, for exception-safety
+// tests. It counts the objects alive, so a test can tell if a container
+// leaked one (live too high) or destroyed one twice, or destroyed storage
+// that never held one (live too low).
+//
+// Its move constructor is deliberately not noexcept, like many real types.
+struct Thrower {
+  // Objects currently alive
+  static inline int live = 0;
+
+  // How many more constructions succeed before one throws. -1 means never.
+  static inline int throw_after = -1;
+
+  int v = 0;
+
+  static void reset_counters() {
+    live = 0;
+    throw_after = -1;
+  }
+
+  static void maybe_throw() {
+    if (throw_after == 0) {
+      throw_after = -1;
+      throw std::runtime_error("Thrower");
+    }
+    if (throw_after > 0) --throw_after;
+  }
+
+  Thrower() {
+    maybe_throw();
+    ++live;
+  }
+  explicit Thrower(int val) : v{val} {
+    maybe_throw();
+    ++live;
+  }
+  Thrower(const Thrower& o) : v{o.v} {
+    maybe_throw();
+    ++live;
+  }
+  Thrower(Thrower&& o) : v{o.v} {
+    maybe_throw();
+    ++live;
+  }
+  Thrower& operator=(const Thrower&) = default;
+  Thrower& operator=(Thrower&&) = default;
+  ~Thrower() { --live; }
+
+  friend bool operator==(const Thrower& l, const Thrower& r) {
+    return l.v == r.v;
+  }
+  friend bool operator!=(const Thrower& l, const Thrower& r) {
+    return !(l == r);
+  }
+};
+
+// Resets Thrower's counters around each test, and checks nothing leaked.
+struct ThrowerFixture : public testing::Test {
+  ThrowerFixture() { Thrower::reset_counters(); }
+  ~ThrowerFixture() override {
+    EXPECT_EQ(Thrower::live, 0) << "a Thrower was leaked or over-destroyed";
+    Thrower::reset_counters();
+  }
 };

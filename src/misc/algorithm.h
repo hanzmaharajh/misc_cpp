@@ -1,11 +1,17 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <boost/algorithm/apply_permutation.hpp>
 #include <boost/scope_exit.hpp>
+#include <cstddef>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <numeric>
+#include <tuple>
+#include <type_traits>
+#include <utility>
 
 #include "allocated_storages.h"
 
@@ -38,8 +44,13 @@ void transform_sort(Iter begin, Iter end, UnaryOperation&& op, Compare&& comp) {
     std::destroy(keys.begin(), end_key_created);
   };
 
-  std::for_each(begin, end,
-                [&](const auto& v) { new (end_key_created++) Key{op(v)}; });
+  // Advance the marker only once the key exists: the scope guard destroys
+  // [keys.begin(), end_key_created), so it must never cover a slot whose
+  // construction threw.
+  std::for_each(begin, end, [&](const auto& v) {
+    new (end_key_created) Key{op(v)};
+    ++end_key_created;
+  });
 
   std::iota(indices_range.begin(), indices_range.end(), Diff{});
   std::sort(indices_range.begin(), indices_range.end(),
@@ -122,7 +133,8 @@ template <typename Iter, typename UnaryOperation>
 /// @param op The transform applied to each element in the range
 /// @param comp The comparison function
 /// @return Iterators to the minimum and maximum elements, both @p last if
-/// the range is empty
+/// the range is empty. As with std::minmax_element, ties give the first
+/// minimum and the last maximum.
 template <typename Iter, typename UnaryOperation, typename Compare>
 [[nodiscard]] std::pair<Iter, Iter> transform_minmax_element(
     Iter first, Iter last, UnaryOperation&& op, Compare&& comp) {
@@ -140,7 +152,7 @@ template <typename Iter, typename UnaryOperation, typename Compare>
       min_it = first;
     }
 
-    if (comp(max_val, val)) {
+    if (!comp(val, max_val)) {
       max_val = std::move(val);
       max_it = first;
     }
@@ -225,12 +237,13 @@ Func visit_range_permutations(Func func, Iter range_begin, Iter range_end,
 /// @return @p f, after every call
 template <size_t Choose, typename Iter, typename Func>
 Func visit_permutations_with_replacement(Iter begin, Iter end, Func f) {
-  assert(std::distance(begin, end) >= Choose);
   if constexpr (Choose == 0) {
     return std::move(f);
   } else {
+    // The iterators are taken by value: std::apply hands over the elements
+    // of a temporary tuple, which an `auto&` parameter can't bind to.
     return std::apply(
-        [&](auto&... args) {
+        [&](auto... args) {
           return visit_range_permutations(std::move(f), args...);
         },
         repeat<Choose>(begin, end));
@@ -238,21 +251,27 @@ Func visit_permutations_with_replacement(Iter begin, Iter end, Func f) {
 }
 
 namespace details {
-template <size_t... Inds, typename Iter, typename Func>
-Func permutations_without_replacement(std::index_sequence<Inds...>, Iter begin,
-                                      Iter end, Func f) {
-  return std::apply(
-      [&](const auto&... args) {
-        return visit_range_permutations(std::move(f), args...);
-      },
-      std::tuple_cat(std::make_tuple(std::next(begin, Inds), end)...));
+template <size_t Remaining, typename Iter, typename Func, typename... Chosen>
+void visit_distinct_positions(Iter begin, Iter end, Func& f,
+                              Chosen... chosen) {
+  if constexpr (Remaining == 0) {
+    f(*chosen...);
+  } else {
+    for (Iter it = begin; it != end; ++it) {
+      // Skip positions already in this selection. An empty pack folds to
+      // false.
+      if ((false || ... || (it == chosen))) continue;
+      visit_distinct_positions<Remaining - 1>(begin, end, f, chosen..., it);
+    }
+  }
 }
 }  // namespace details
 
 /// @brief Calls @p f once for every ordered selection of Choose *distinct*
-/// positions from a range
+/// positions from a range, i.e. every k-permutation: n!/(n-Choose)! calls
+/// for a range of n elements, and none if Choose exceeds n
 /// @tparam Choose How many elements each selection holds
-/// @tparam Iter The range's iterator type
+/// @tparam Iter The range's iterator type. It must be a forward iterator.
 /// @tparam Func The visitor type
 /// @param begin The first element
 /// @param end One past the last element
@@ -260,12 +279,12 @@ Func permutations_without_replacement(std::index_sequence<Inds...>, Iter begin,
 /// @return @p f, after every call
 template <size_t Choose, typename Iter, typename Func>
 Func visit_permutations_without_replacement(Iter begin, Iter end, Func f) {
-  if constexpr (Choose == 0) {
-    return std::move(f);
-  } else {
-    return details::permutations_without_replacement(
-        std::make_index_sequence<Choose>(), begin, end, std::move(f));
+  // Like visit_permutations_with_replacement, choosing nothing calls
+  // nothing.
+  if constexpr (Choose > 0) {
+    details::visit_distinct_positions<Choose>(begin, end, f);
   }
+  return f;
 }
 
 /// @brief Partitions elements by a predicate applied to their transformed
@@ -296,8 +315,13 @@ void partition_transform(Iter begin, Iter end, UnaryOperation&& op,
     std::destroy(keys.begin(), end_key_created);
   };
 
-  std::for_each(begin, end,
-                [&](const auto& v) { new (end_key_created++) Key{op(v)}; });
+  // Advance the marker only once the key exists: the scope guard destroys
+  // [keys.begin(), end_key_created), so it must never cover a slot whose
+  // construction threw.
+  std::for_each(begin, end, [&](const auto& v) {
+    new (end_key_created) Key{op(v)};
+    ++end_key_created;
+  });
 
   std::iota(indices_range.begin(), indices_range.end(), Diff{});
   std::partition(indices_range.begin(), indices_range.end(),

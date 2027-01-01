@@ -26,7 +26,9 @@ jobs:
         os: [ubuntu-latest
         #  , windows-latest
         ]
-        build_type: [Release]
+        # Debug builds keep assert() enabled and run under AddressSanitizer
+        # and UndefinedBehaviorSanitizer; Release checks the optimised code.
+        build_type: [Release, Debug]
         c_compiler: [gcc, clang, cl]
         include:
           # - os: windows-latest
@@ -47,7 +49,7 @@ jobs:
             c_compiler: cl
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
 
     - name: Install boost
       uses: MarkusJx/install-boost@v2
@@ -82,14 +84,15 @@ jobs:
         -DCMAKE_CXX_COMPILER=${{ matrix.cpp_compiler }}
         -DCMAKE_C_COMPILER=${{ matrix.c_compiler }}
         -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+        -DENABLE_SANITIZER_ADDRESS=${{ matrix.build_type == 'Debug' && 'ON' || 'OFF' }}
+        -DENABLE_SANITIZER_UNDEFINED_BEHAVIOR=${{ matrix.build_type == 'Debug' && 'ON' || 'OFF' }}
         -DBoost_INCLUDE_DIR=${{steps.install-boost.outputs.BOOST_ROOT}}/include
         -DBoost_LIBRARY_DIRS=${{steps.install-boost.outputs.BOOST_ROOT}}/lib
         -S ${{ github.workspace }}
       env:
         BOOST_ROOT: ${{ steps.install-boost.outputs.BOOST_ROOT }}
 
-    - name: Build
-      # Build your program with the given configuration. Note that --config is needed because the default Windows generator is a multi-config generator (Visual Studio generator).
+    - name: Show compiler version
       run: >
         ${{ matrix.cpp_compiler }} --version
 

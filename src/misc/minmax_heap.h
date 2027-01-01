@@ -1,7 +1,10 @@
 #pragma once
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iterator>
+#include <utility>
 #include <type_traits>
 #include <vector>
 
@@ -14,6 +17,11 @@ namespace misc {
 /// @note This code is based on the paper, "Min-Max Heaps and Generalized
 /// Priority Queues" by M.D.ATKINSON, J.- R.SACK, N.SANTORO, and T.STROTHOTTE,
 /// and the wikipedia article at https://en.wikipedia.org/wiki/Min-max_heap
+/// @note If the comparator, or moving or swapping an element, throws part
+/// way through reordering, the heap is rebuilt before the exception
+/// propagates, so it is always left a valid min-max heap. An element being
+/// pushed may or may not have been added, and one being popped may or may
+/// not have been removed. If rebuilding throws too, the heap is emptied.
 template <typename T, typename Comp = std::less<T>>
 class minmax_heap {
  public:
@@ -38,22 +46,18 @@ class minmax_heap {
   /// @brief Constructs an empty heap
   /// @param comp The comparison operator
   minmax_heap(const value_compare& comp = value_compare{}) noexcept(
-      std::is_nothrow_constructible_v<minmax_heap, container_type,
-                                      const value_compare&>)
-      : minmax_heap(container_type{}, comp) {}
+      std::is_nothrow_default_constructible_v<container_type> &&
+      std::is_nothrow_copy_constructible_v<value_compare>)
+      : m_heap(), m_comp(comp) {}
 
   /// @brief Constructs a heap from an existing sequence, reordering it
   /// into min-max heap order
   /// @param container The elements to take over
   /// @param comp The comparison operator
-  minmax_heap(
-      container_type container,
-      const value_compare& comp =
-          value_compare{}) noexcept(std::
-                                        is_nothrow_move_constructible_v<
-                                            container_type> &&
-                                    std::is_nothrow_copy_constructible_v<
-                                        value_compare>)
+  /// @note Not noexcept: reordering the elements calls the comparator and
+  /// swaps elements, either of which may throw.
+  minmax_heap(container_type container,
+              const value_compare& comp = value_compare{})
       : m_heap(std::move(container)), m_comp(comp) {
     init_sequence();
   }
@@ -110,14 +114,14 @@ class minmax_heap {
   /// @param t The element to insert
   void push(const T& t) {
     m_heap.emplace_back(t);
-    push();
+    keep_heap_valid([&] { push(); });
   }
 
   /// @brief Inserts @p t
   /// @param t The element to move in
   void push(T&& t) {
     m_heap.emplace_back(std::move(t));
-    push();
+    keep_heap_valid([&] { push(); });
   }
 
   /// @brief Inserts an element constructed in place
@@ -126,16 +130,24 @@ class minmax_heap {
   template <typename... Args>
   void emplace(Args&&... args) {
     m_heap.emplace_back(std::forward<Args>(args)...);
-    push();
+    keep_heap_valid([&] { push(); });
   }
 
   /// @brief Removes the smallest element
   /// @note The heap must not be empty.
   void pop_front() {
     assert(!m_heap.empty());
-    m_heap.front() = std::move(m_heap.back());
-    m_heap.pop_back();
-    push_down(1);
+    if (m_heap.size() == 1) {
+      // front() and back() are the same element; moving it onto itself is
+      // not something every type supports.
+      m_heap.pop_back();
+      return;
+    }
+    keep_heap_valid([&] {
+      m_heap.front() = std::move(m_heap.back());
+      m_heap.pop_back();
+      push_down(1);
+    });
   }
 
   /// @brief Removes the largest element
@@ -146,10 +158,12 @@ class minmax_heap {
       m_heap.pop_back();
       return;
     }
-    const index_type max_ind = m_comp(m_heap[1], m_heap[2]) ? 3 : 2;
-    m_heap[max_ind - 1] = std::move(m_heap.back());
-    m_heap.pop_back();
-    push_down(max_ind);
+    keep_heap_valid([&] {
+      const index_type max_ind = m_comp(m_heap[1], m_heap[2]) ? 3 : 2;
+      m_heap[max_ind - 1] = std::move(m_heap.back());
+      m_heap.pop_back();
+      push_down(max_ind);
+    });
   }
 
   /// @brief Returns the comparison operator
@@ -168,7 +182,7 @@ class minmax_heap {
   /// @param seq The elements to take over
   void adopt_sequence(container_type&& seq) {
     m_heap = std::move(seq);
-    init_sequence();
+    keep_heap_valid([&] { init_sequence(); });
   }
 
   /// @copydoc adopt_sequence(container_type&&)
@@ -196,6 +210,23 @@ class minmax_heap {
   using level_type = size_type;  // 0-based
   container_type m_heap;
   value_compare m_comp;
+
+  // Runs f, which reorders m_heap. If f throws, the heap may have been left
+  // part way through a reordering, so rebuild it -- or, if that throws as
+  // well, empty it -- before letting the exception carry on.
+  template <typename Func>
+  void keep_heap_valid(Func&& f) {
+    try {
+      f();
+    } catch (...) {
+      try {
+        init_sequence();
+      } catch (...) {
+        m_heap.clear();
+      }
+      throw;
+    }
+  }
 
   [[nodiscard]] auto inv_comp() const {
     return [&](const auto& l, const auto& r) { return m_comp(r, l); };
@@ -341,7 +372,11 @@ class minmax_heap {
 /// @param begin The first element
 /// @param end One past the last element
 /// @param comp The comparison operator
-/// @return true if the range satisfies the min-max heap invariant
+/// @return true if the range satisfies the min-max heap invariant: every
+/// element on a min level (even depth) is no greater than any of its
+/// descendants, and every element on a max level no less.
+/// @note It is enough to compare each element with its parent and its
+/// grandparent: any other ancestor is reached through a chain of those.
 template <typename Iter, typename Compare = std::less<
                              typename std::iterator_traits<Iter>::value_type>>
 [[nodiscard]] bool is_minmax_heap(Iter begin, Iter end,
@@ -357,17 +392,23 @@ template <typename Iter, typename Compare = std::less<
   };
 
   using diff_type = typename std::iterator_traits<Iter>::difference_type;
+  // The element at 1-based index m
+  const auto& at = [&](size_t m) -> decltype(*begin) {
+    return *std::next(begin, static_cast<diff_type>(m - 1));
+  };
 
   size_t i = 2;
   for (auto it = std::next(begin); it != end; ++it, ++i) {
+    const size_t parent = i / 2;
+    const size_t grandparent = i / 4;  // 0 if there is none
     if (is_on_min_level(i)) {
-      if (comp(*std::next(begin, static_cast<diff_type>(i / 2 - 1)), *it)) {
-        return false;
-      }
+      // The parent is on a max level, so must be no less than *it; the
+      // grandparent is on a min level, so must be no greater.
+      if (comp(at(parent), *it)) return false;
+      if (grandparent > 0 && comp(*it, at(grandparent))) return false;
     } else {
-      if (comp(*it, *std::next(begin, static_cast<diff_type>(i / 2 - 1)))) {
-        return false;
-      }
+      if (comp(*it, at(parent))) return false;
+      if (grandparent > 0 && comp(at(grandparent), *it)) return false;
     }
   }
 

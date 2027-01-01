@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cassert>
 #include <climits>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
 
 #include "log2.h"
 
@@ -33,18 +35,15 @@ inline void set_bit(uint8_t* arr, bool val, size_t bit_ind) {
                                         (val << start_rem));
 }
 
-/// @brief Reads the @p bit_len bits of @p arr starting at @p bit_start as an
-/// integer, least significant bit first.
-///
-/// @note Works a byte at a time rather than memcpy-ing into a size_t, so it
-/// neither assumes a little-endian host nor reads past the end of the bit
-/// range.
 /// @brief Reads a run of bits out of a packed bit array as an integer
 /// @param arr The array of bits, packed least significant bit first
 /// @param bit_start The index of the first bit to read
 /// @param bit_len How many bits to read. At most the width of a size_t.
 /// @return The bits as an integer, the bit at @p bit_start being the least
 /// significant
+/// @note Works a byte at a time rather than memcpy-ing into a size_t, so it
+/// neither assumes a little-endian host nor reads past the end of the bit
+/// range.
 [[nodiscard]] inline size_t get_bits(const uint8_t* arr, size_t bit_start,
                                      size_t bit_len) {
   assert(bit_len <= sizeof(size_t) * CHAR_BIT);
@@ -64,9 +63,6 @@ inline void set_bit(uint8_t* arr, bool val, size_t bit_ind) {
   return retval;
 }
 
-/// @brief Writes the low @p bit_len bits of @p val into @p arr starting at
-/// @p bit_start, least significant bit first. Bits outside that range are
-/// left untouched.
 /// @brief Writes an integer into a run of bits of a packed bit array
 /// @param arr The array of bits, packed least significant bit first
 /// @param val The value to write. Bits above @p bit_len are ignored.
@@ -196,6 +192,27 @@ class compact_int_vector {
 
   /// @brief The packed elements
   std::unique_ptr<uint8_t[]> storage;
+
+  /// @brief Constructs an empty vector with no allocation
+  compact_int_vector() = default;
+
+  /// @brief Takes over another vector's elements
+  /// @param o The vector to move from. It is left empty.
+  compact_int_vector(compact_int_vector&& o) noexcept
+      : m_size(std::exchange(o.m_size, 0)),
+        m_capacity(std::exchange(o.m_capacity, 0)),
+        storage(std::move(o.storage)) {}
+
+  /// @copydoc compact_int_vector(compact_int_vector&&)
+  /// @return *this
+  compact_int_vector& operator=(compact_int_vector&& o) noexcept {
+    if (&o != this) {
+      m_size = std::exchange(o.m_size, 0);
+      m_capacity = std::exchange(o.m_capacity, 0);
+      storage = std::move(o.storage);
+    }
+    return *this;
+  }
 
   /// @brief Returns the number of elements
   /// @return The current size

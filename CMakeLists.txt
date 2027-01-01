@@ -3,7 +3,6 @@ cmake_minimum_required(VERSION 3.15)
 project(my_proj CXX)
 include(cmake/StandardProjectSettings.cmake)
 include(cmake/PreventInSourceBuilds.cmake)
-include(cmake/PreventInSourceBuilds.cmake)
 
 # Link this 'library' to set the c++ standard / compile-time options requested
 add_library(project_options INTERFACE)
@@ -39,14 +38,14 @@ message(STATUS "Boost version: ${Boost_VERSION_STRING}")
 message(STATUS "Boost library directory: ${Boost_LIBRARY_DIRS}")
 message(STATUS "Boost include directory: ${Boost_INCLUDE_DIRS}")
 
-
-target_include_directories(project_options SYSTEM INTERFACE ${Boost_INCLUDE_DIR})
+option(MISC_ENABLE_HEADER_ONLY
+       "Build misc_lib as a header-only library, leaving out file.h/file.cpp" OFF)
 
 option(ENABLE_TESTING "Enable Test Builds" ON)
+
+add_subdirectory(src)
 
 if(ENABLE_TESTING)
   enable_testing()
   add_subdirectory(test)
 endif()
-
-add_subdirectory(src)

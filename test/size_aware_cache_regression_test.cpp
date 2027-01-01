@@ -5,6 +5,8 @@
 #include <memory>
 
 using namespace std::chrono_literals;
+using misc::CachingStrategy;
+using misc::LRUCache;
 
 namespace {
 

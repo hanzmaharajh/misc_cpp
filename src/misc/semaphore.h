@@ -1,6 +1,9 @@
 #pragma once
 
+#include <cassert>
 #include <condition_variable>
+#include <cstddef>
+#include <mutex>
 #include <tuple>
 #include <type_traits>
 
@@ -45,8 +48,9 @@ class semaphore {
   /// @brief Returns @p size units and wakes any waiters
   /// @param size The number of units to return. It must match what was
   /// acquired.
-  void release(size_t size) {
+  void release(size_t size = 1) {
     std::unique_lock lock(m_mutex);
+    assert(size <= m_in_use && "released more units than were acquired");
     m_in_use -= size;
     m_cv.notify_all();
   }

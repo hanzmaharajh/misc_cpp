@@ -1,7 +1,12 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstdlib>
+#include <initializer_list>
 #include <memory>
+#include <new>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -85,13 +90,29 @@ class allocated_storages {
   allocated_storages(const allocated_storages&) = delete;
 
   /// @brief Takes over another object's block, leaving it with none
-  allocated_storages(allocated_storages&&) = default;
+  /// @param o The object to move from. Every one of its arrays is left
+  /// empty.
+  allocated_storages(allocated_storages&& o) noexcept
+      : m_memory(std::move(o.m_memory)),
+        m_first_span_len(o.m_first_span_len),
+        m_other_spans(o.m_other_spans) {
+    o.clear_spans();
+  }
 
   /// @copydoc allocated_storages(const allocated_storages&)
   allocated_storages& operator=(const allocated_storages&) = delete;
 
   /// @copydoc allocated_storages(allocated_storages&&)
-  allocated_storages& operator=(allocated_storages&&) = default;
+  /// @return *this
+  allocated_storages& operator=(allocated_storages&& o) noexcept {
+    if (&o != this) {
+      m_memory = std::move(o.m_memory);
+      m_first_span_len = o.m_first_span_len;
+      m_other_spans = o.m_other_spans;
+      o.clear_spans();
+    }
+    return *this;
+  }
 
   /// @brief Returns the array allocated for the type indexed by Ind
   /// @tparam Ind The index
@@ -117,8 +138,13 @@ class allocated_storages {
   };
   std::unique_ptr<std::byte, freeing_deleter> m_memory;
 
-  size_t m_first_span_len;
-  std::array<std::pair<size_t, size_t>, sizeof...(Args)> m_other_spans;
+  size_t m_first_span_len = 0;
+  std::array<std::pair<size_t, size_t>, sizeof...(Args)> m_other_spans{};
+
+  void clear_spans() noexcept {
+    m_first_span_len = 0;
+    m_other_spans.fill({0, 0});
+  }
 
   template <typename... Size, size_t... Ind>
   void populate_spans(std::index_sequence<Ind...>, Size... sizes) {
@@ -161,17 +187,16 @@ class allocated_storages {
     auto round_up = total_size % arr_alignment;
     if (round_up > 0) round_up = arr_alignment - round_up;
 
-    if (total_size + round_up > 0)
-      m_memory.reset(reinterpret_cast<std::byte*>(
-          std::aligned_alloc(arr_alignment, total_size + round_up)));
-    else
+    if (total_size + round_up > 0) {
+      void* const mem = std::aligned_alloc(arr_alignment, total_size + round_up);
+      if (mem == nullptr) throw std::bad_alloc();
+      m_memory.reset(static_cast<std::byte*>(mem));
+    } else {
       m_memory.reset();
+    }
   }
 };
 
-/// @brief Creates arrays of multiple object types on the heap with a single
-/// allocation.
-/// @tparam ...Args The type of each array
 /// @brief Creates arrays of multiple object types on the heap with a single
 /// allocation.
 ///
@@ -226,10 +251,7 @@ class unique_arrays : public allocated_storages<Args...> {
   /// @brief Takes over another object's arrays, leaving it empty
   /// @param o The object to move from
   unique_arrays(unique_arrays&& o) noexcept
-      : Base{static_cast<Base&&>(std::move(o))} {
-    o.m_first_span_len = 0;
-    o.m_other_spans.fill({0, 0});
-  }
+      : Base{static_cast<Base&&>(std::move(o))} {}
 
   /// @copydoc unique_arrays(const unique_arrays&)
   unique_arrays& operator=(const unique_arrays&) = delete;
@@ -241,11 +263,9 @@ class unique_arrays : public allocated_storages<Args...> {
     if (&o != this) {
       del_arrs(std::make_index_sequence<sizeof...(Args)>());
       Base::operator=(std::move(o));
-      o.m_first_span_len = 0;
-      o.m_other_spans.fill({0, 0});
     }
     return *this;
-  };
+  }
 
   /// @brief Destroys every element of every array
   ~unique_arrays() { del_arrs(std::make_index_sequence<sizeof...(Args)>()); }

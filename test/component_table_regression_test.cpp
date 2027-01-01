@@ -258,3 +258,52 @@ TEST_F(ComponentTableRegressionFixture, CompactKeepsLiveEntitiesPacked) {
       << "the new entity was placed on top of an existing one";
   EXPECT_EQ(get<Position>(fresh).x, 9);
 }
+
+// Regression test for: components were built with braces, so a
+// std::vector<int> component given (3, 7) became {3, 7} rather than three
+// 7s -- unlike every standard emplace function.
+TEST(component_table_regression, EmplaceUsesParentheses) {
+  misc::component_table<2, std::vector<int>> table;
+  const auto id = table.create_entity();
+
+  const auto& v = table.emplace<std::vector<int>>(id, size_t{3}, 7);
+
+  EXPECT_EQ(v, (std::vector<int>{7, 7, 7}));
+}
+
+// Aggregates can't be built with parentheses in C++17, so they still use
+// braces.
+TEST(component_table_regression, EmplaceStillBuildsAggregates) {
+  struct Position {
+    int x;
+    int y;
+  };
+  misc::component_table<2, Position> table;
+  const auto id = table.create_entity();
+
+  const auto& p = table.emplace<Position>(id, 1, 2);
+
+  EXPECT_EQ(p.x, 1);
+  EXPECT_EQ(p.y, 2);
+}
+
+// Regression test for: compact() with no component indices didn't compile
+// (an empty fold over |).
+TEST(component_table_regression, CompactWithNoGrouping) {
+  misc::component_table<4, int> table;
+  std::vector<misc::component_table<4, int>::entity_id> ids;
+  for (int i = 0; i < 4; ++i) {
+    ids.push_back(std::get<0>(table.create_and_emplace<int>(i)));
+  }
+  table.destroy(ids[0]);
+  table.destroy(ids[2]);
+
+  table.compact();
+
+  EXPECT_EQ(table.get<int>(ids[1]), 1);
+  EXPECT_EQ(table.get<int>(ids[3]), 3);
+  // Two slots are free again.
+  EXPECT_TRUE(table.is_alive(table.create_entity()));
+  EXPECT_TRUE(table.is_alive(table.create_entity()));
+  EXPECT_FALSE(table.is_alive(table.create_entity()));
+}

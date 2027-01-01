@@ -1,8 +1,9 @@
 #pragma once
 
-#include <boost/iterator/filter_iterator.hpp>
-#include <boost/iterator/transform_iterator.hpp>
+#include <cstddef>
+#include <iterator>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 #include "iterator.h"
@@ -67,35 +68,38 @@ class dense_dynamic_index_map
 
     friend class dense_dynamic_index_map;
 
+    /// @brief Constructs a singular iterator, which may only be assigned to
+    iterator() = default;
+
     /// @brief Constructs an iterator at or after slot @p i
     /// @param i The slot to start from. Empty slots are skipped forwards.
     /// @param map The map iterated over. It must outlive the iterator.
-    iterator(size_t i, dense_dynamic_index_map& map) : ind(i), arr(map) {
-      while (ind != arr.base_type::size() && !arr.is_set(ind)) ++ind;
+    iterator(size_t i, dense_dynamic_index_map& map) : ind(i), arr(&map) {
+      while (ind != arr->base_type::size() && !arr->is_set(ind)) ++ind;
     }
 
     /// @brief Returns the key/value pair at the current entry
     /// @return A reference to the stored pair
-    reference operator*() { return *arr.base_type::operator[](ind); }
+    reference operator*() { return *arr->base_type::operator[](ind); }
 
     /// @copydoc operator*()
     const_reference operator*() const {
-      return *arr.base_type::operator[](ind);
+      return *arr->base_type::operator[](ind);
     }
 
     /// @brief Accesses the current entry's key and value
     /// @return A pointer to the stored pair
-    pointer operator->() { return arr.base_type::operator[](ind); }
+    pointer operator->() { return arr->base_type::operator[](ind); }
 
     /// @copydoc operator->()
-    pointer operator->() const { return arr.base_type::operator[](ind); }
+    pointer operator->() const { return arr->base_type::operator[](ind); }
 
     /// @brief Advances to the next present entry
     /// @return *this
     iterator& operator++() {
-      const auto last = arr.base_type::size();
+      const auto last = arr->base_type::size();
       if (ind == last) return *this;
-      for (++ind; ind != last && !arr.is_set(ind); ++ind);
+      for (++ind; ind != last && !arr->is_set(ind); ++ind);
       return *this;
     }
     /// @brief Advances to the next present entry
@@ -108,7 +112,7 @@ class dense_dynamic_index_map
     /// @brief Steps back to the previous present entry
     /// @return *this
     iterator& operator--() {
-      while (ind != 0 && !arr.is_set(--ind));
+      while (ind != 0 && !arr->is_set(--ind));
       return *this;
     }
     /// @brief Steps back to the previous present entry
@@ -124,7 +128,7 @@ class dense_dynamic_index_map
     /// @param rhs The second iterator
     /// @return true if both refer to the same entry of the same map
     friend bool operator==(const iterator& lhs, const iterator& rhs) {
-      return lhs.ind == rhs.ind && &lhs.arr == &rhs.arr;
+      return lhs.ind == rhs.ind && lhs.arr == rhs.arr;
     };
     /// @copydoc operator==()
     friend bool operator!=(const iterator& lhs, const iterator& rhs) {
@@ -132,8 +136,9 @@ class dense_dynamic_index_map
     };
 
    private:
-    size_t ind;
-    dense_dynamic_index_map& arr;
+    size_t ind = 0;
+    // A pointer rather than a reference, so that iterators can be assigned.
+    dense_dynamic_index_map* arr = nullptr;
   };
 
   /// @copydoc iterator
@@ -149,28 +154,31 @@ class dense_dynamic_index_map
     /// @brief Converts a mutable iterator to a const one
     /// @param it The iterator to convert
     const_iterator(iterator it) : ind(it.ind), arr(it.arr) {}
+    /// @brief Constructs a singular iterator, which may only be assigned to
+    const_iterator() = default;
+
     /// @brief Constructs an iterator at or after slot @p i
     /// @param i The slot to start from. Empty slots are skipped forwards.
     /// @param map The map iterated over. It must outlive the iterator.
     const_iterator(size_t i, const dense_dynamic_index_map& map)
-        : ind(i), arr(map) {
-      while (ind != arr.base_type::size() && !arr.is_set(ind)) ++ind;
+        : ind(i), arr(&map) {
+      while (ind != arr->base_type::size() && !arr->is_set(ind)) ++ind;
     }
 
     /// @brief Returns the key/value pair at the current entry
     /// @return A reference to the stored pair
-    reference operator*() const { return *arr.base_type::operator[](ind); }
+    reference operator*() const { return *arr->base_type::operator[](ind); }
 
     /// @brief Accesses the current entry's key and value
     /// @return A pointer to the stored pair
-    pointer operator->() const { return arr.base_type::operator[](ind); }
+    pointer operator->() const { return arr->base_type::operator[](ind); }
 
     /// @brief Advances to the next present entry
     /// @return *this
     const_iterator& operator++() {
-      const auto last = arr.base_type::size();
+      const auto last = arr->base_type::size();
       if (ind == last) return *this;
-      for (++ind; ind != last && !arr.is_set(ind); ++ind);
+      for (++ind; ind != last && !arr->is_set(ind); ++ind);
       return *this;
     }
     /// @brief Advances to the next present entry
@@ -183,7 +191,7 @@ class dense_dynamic_index_map
     /// @brief Steps back to the previous present entry
     /// @return *this
     const_iterator& operator--() {
-      while (ind != 0 && !arr.is_set(--ind));
+      while (ind != 0 && !arr->is_set(--ind));
       return *this;
     }
     /// @brief Steps back to the previous present entry
@@ -200,7 +208,7 @@ class dense_dynamic_index_map
     /// @return true if both refer to the same entry of the same map
     friend bool operator==(const const_iterator& lhs,
                            const const_iterator& rhs) {
-      return lhs.ind == rhs.ind && &lhs.arr == &rhs.arr;
+      return lhs.ind == rhs.ind && lhs.arr == rhs.arr;
     };
     /// @copydoc operator==()
     friend bool operator!=(const const_iterator& lhs,
@@ -209,8 +217,9 @@ class dense_dynamic_index_map
     };
 
    private:
-    size_t ind;
-    const dense_dynamic_index_map& arr;
+    size_t ind = 0;
+    // A pointer rather than a reference, so that iterators can be assigned.
+    const dense_dynamic_index_map* arr = nullptr;
   };
 
   /// @brief Returns an iterator to the first present entry
@@ -235,7 +244,7 @@ class dense_dynamic_index_map
   /// @param key The key to look for
   /// @return An iterator to the entry, or end() if the key is absent
   [[nodiscard]] const_iterator find(const Key& key) const {
-    const auto ind = index_map(key);
+    const size_t ind = index_of(key);
     if (is_present(ind)) {
       return const_iterator{ind, *this};
     }
@@ -244,7 +253,7 @@ class dense_dynamic_index_map
 
   /// @copydoc find(const Key&) const
   [[nodiscard]] iterator find(const Key& key) {
-    const auto ind = index_map(key);
+    const size_t ind = index_of(key);
     if (is_present(ind)) {
       return iterator{ind, *this};
     }
@@ -285,14 +294,16 @@ class dense_dynamic_index_map
   /// @param key The key to look up
   /// @return A reference to the mapped value
   [[nodiscard]] Value& operator[](Key key) {
-    const auto ind = index_map(key);
+    const size_t ind = index_of(key);
     if (ind < base_type::size()) {
       if (auto* v = base_type::operator[](ind)) {
         return v->second;
       }
       return base_type::emplace_at(ind, key, Value{})->second;
     } else {
-      reserve(ind + 1);
+      // Grow geometrically, not to exactly ind + 1: inserting keys in
+      // increasing order would otherwise reallocate on every insert.
+      base_type::maybe_reallocate_and_copy(ind + 1);
       for (size_t i = base_type::size(); i < ind; ++i) {
         base_type::emplace_back(std::nullopt);
       }
@@ -309,7 +320,7 @@ class dense_dynamic_index_map
   /// one just inserted. An existing entry is left untouched.
   template <typename... Args>
   std::pair<iterator, bool> emplace(const Key& key, Args&&... args) {
-    const auto ind = index_map(key);
+    const size_t ind = index_of(key);
     if (ind < base_type::size()) {
       if (is_present(ind)) {
         return {{ind, *this}, false};
@@ -318,7 +329,9 @@ class dense_dynamic_index_map
       return {{ind, *this}, true};
     }
 
-    reserve(ind + 1);
+    // Grow geometrically, not to exactly ind + 1: inserting keys in
+    // increasing order would otherwise reallocate on every insert.
+    base_type::maybe_reallocate_and_copy(ind + 1);
     for (size_t i = base_type::size(); i < ind; ++i) {
       base_type::emplace_back(std::nullopt);
     }
@@ -333,6 +346,18 @@ class dense_dynamic_index_map
  private:
   bool is_present(size_t ind) const {
     return ind < base_type::size() && this->is_set(ind);
+  }
+
+  // The slot for key. KeyToIndexMap may return a signed or narrower type
+  // (identity does, for an int key), so convert explicitly -- but not when
+  // it is size_t already, which -Wuseless-cast rejects.
+  [[nodiscard]] size_t index_of(const Key& key) const {
+    const auto ind = index_map(key);
+    if constexpr (std::is_same_v<std::decay_t<decltype(ind)>, size_t>) {
+      return ind;
+    } else {
+      return static_cast<size_t>(ind);
+    }
   }
 };
 
@@ -374,23 +399,26 @@ class dense_dynamic_index_map<size_t, Value, identity>
 
     friend class dense_dynamic_index_map;
 
+    /// @brief Constructs a singular iterator, which may only be assigned to
+    iterator() = default;
+
     /// @brief Constructs an iterator at or after slot @p i
     /// @param i The slot to start from. Empty slots are skipped forwards.
     /// @param map The map iterated over. It must outlive the iterator.
-    iterator(size_t i, dense_dynamic_index_map& map) : ind(i), arr(map) {
-      while (ind != arr.base_type::size() && !arr.is_set(ind)) ++ind;
+    iterator(size_t i, dense_dynamic_index_map& map) : ind(i), arr(&map) {
+      while (ind != arr->base_type::size() && !arr->is_set(ind)) ++ind;
     }
 
     /// @brief Builds the key/value pair for the current entry
     /// @return A pair of the key and a reference to the value. The pair
     /// itself is a temporary; the value reference is into the map.
     reference operator*() {
-      return reference{ind, *arr.base_type::operator[](ind)};
+      return reference{ind, *arr->base_type::operator[](ind)};
     }
 
     /// @copydoc operator*()
     const_reference operator*() const {
-      return const_reference{ind, *arr.base_type::operator[](ind)};
+      return const_reference{ind, *arr->base_type::operator[](ind)};
     }
 
     /// @brief Accesses the current entry's key and value
@@ -404,9 +432,9 @@ class dense_dynamic_index_map<size_t, Value, identity>
     /// @brief Advances to the next present entry
     /// @return *this
     iterator& operator++() {
-      const auto last = arr.base_type::size();
+      const auto last = arr->base_type::size();
       if (ind == last) return *this;
-      for (++ind; ind != last && !arr.is_set(ind); ++ind);
+      for (++ind; ind != last && !arr->is_set(ind); ++ind);
       return *this;
     }
     /// @brief Advances to the next present entry
@@ -419,7 +447,7 @@ class dense_dynamic_index_map<size_t, Value, identity>
     /// @brief Steps back to the previous present entry
     /// @return *this
     iterator& operator--() {
-      while (ind != 0 && !arr.is_set(--ind));
+      while (ind != 0 && !arr->is_set(--ind));
       return *this;
     }
     /// @brief Steps back to the previous present entry
@@ -436,7 +464,7 @@ class dense_dynamic_index_map<size_t, Value, identity>
     /// @return true if both refer to the same entry of the same map
     [[nodiscard]] friend bool operator==(const iterator& lhs,
                                          const iterator& rhs) {
-      return lhs.ind == rhs.ind && &lhs.arr == &rhs.arr;
+      return lhs.ind == rhs.ind && lhs.arr == rhs.arr;
     };
     /// @copydoc operator==()
     [[nodiscard]] friend bool operator!=(const iterator& lhs,
@@ -445,8 +473,9 @@ class dense_dynamic_index_map<size_t, Value, identity>
     };
 
    private:
-    size_t ind;
-    dense_dynamic_index_map& arr;
+    size_t ind = 0;
+    // A pointer rather than a reference, so that iterators can be assigned.
+    dense_dynamic_index_map* arr = nullptr;
   };
 
   /// @copydoc iterator
@@ -462,19 +491,22 @@ class dense_dynamic_index_map<size_t, Value, identity>
     /// @brief Converts a mutable iterator to a const one
     /// @param it The iterator to convert
     const_iterator(iterator it) : ind(it.ind), arr(it.arr) {}
+    /// @brief Constructs a singular iterator, which may only be assigned to
+    const_iterator() = default;
+
     /// @brief Constructs an iterator at or after slot @p i
     /// @param i The slot to start from. Empty slots are skipped forwards.
     /// @param map The map iterated over. It must outlive the iterator.
     const_iterator(size_t i, const dense_dynamic_index_map& map)
-        : ind(i), arr(map) {
-      while (ind != arr.base_type::size() && !arr.is_set(ind)) ++ind;
+        : ind(i), arr(&map) {
+      while (ind != arr->base_type::size() && !arr->is_set(ind)) ++ind;
     }
 
     /// @brief Builds the key/value pair for the current entry
     /// @return A pair of the key and a reference to the value. The pair
     /// itself is a temporary; the value reference is into the map.
     reference operator*() const {
-      return {ind, *arr.base_type::operator[](ind)};
+      return {ind, *arr->base_type::operator[](ind)};
     }
 
     /// @brief Accesses the current entry's key and value
@@ -485,9 +517,9 @@ class dense_dynamic_index_map<size_t, Value, identity>
     /// @brief Advances to the next present entry
     /// @return *this
     const_iterator& operator++() {
-      const auto last = arr.base_type::size();
+      const auto last = arr->base_type::size();
       if (ind == last) return *this;
-      for (++ind; ind != last && !arr.is_set(ind); ++ind);
+      for (++ind; ind != last && !arr->is_set(ind); ++ind);
       return *this;
     }
     /// @brief Advances to the next present entry
@@ -500,7 +532,7 @@ class dense_dynamic_index_map<size_t, Value, identity>
     /// @brief Steps back to the previous present entry
     /// @return *this
     const_iterator& operator--() {
-      while (ind != 0 && !arr.is_set(--ind));
+      while (ind != 0 && !arr->is_set(--ind));
       return *this;
     }
     /// @brief Steps back to the previous present entry
@@ -517,7 +549,7 @@ class dense_dynamic_index_map<size_t, Value, identity>
     /// @return true if both refer to the same entry of the same map
     [[nodiscard]] friend bool operator==(const const_iterator& lhs,
                                          const const_iterator& rhs) {
-      return lhs.ind == rhs.ind && &lhs.arr == &rhs.arr;
+      return lhs.ind == rhs.ind && lhs.arr == rhs.arr;
     };
     /// @copydoc operator==()
     [[nodiscard]] friend bool operator!=(const const_iterator& lhs,
@@ -526,8 +558,9 @@ class dense_dynamic_index_map<size_t, Value, identity>
     };
 
    private:
-    size_t ind;
-    const dense_dynamic_index_map& arr;
+    size_t ind = 0;
+    // A pointer rather than a reference, so that iterators can be assigned.
+    const dense_dynamic_index_map* arr = nullptr;
   };
 
   /// @brief Returns an iterator to the first present entry
@@ -609,7 +642,9 @@ class dense_dynamic_index_map<size_t, Value, identity>
       }
       return *base_type::emplace_at(ind, Value{});
     } else {
-      reserve(ind + 1);
+      // Grow geometrically, not to exactly ind + 1: inserting keys in
+      // increasing order would otherwise reallocate on every insert.
+      base_type::maybe_reallocate_and_copy(ind + 1);
       for (size_t i = base_type::size(); i < ind; ++i) {
         base_type::emplace_back(std::nullopt);
       }
@@ -635,7 +670,9 @@ class dense_dynamic_index_map<size_t, Value, identity>
       return {{ind, *this}, true};
     }
 
-    reserve(ind + 1);
+    // Grow geometrically, not to exactly ind + 1: inserting keys in
+    // increasing order would otherwise reallocate on every insert.
+    base_type::maybe_reallocate_and_copy(ind + 1);
     for (size_t i = base_type::size(); i < ind; ++i) {
       base_type::emplace_back(std::nullopt);
     }

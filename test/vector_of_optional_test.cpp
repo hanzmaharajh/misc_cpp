@@ -203,9 +203,14 @@ TEST_F(vector_of_optionalCountingFixture, Emplace) {
 
   v.emplace_back();
   EXPECT_EQ(call_counts.constructor_calls,
-            2 + 1 /* allocating new space and moving */ + 1 /* new object */);
-  EXPECT_EQ(call_counts.move_constructor_calls,
-            1 /* allocating new space and moving */);
+            2 + 1 /* allocating new space and relocating */ +
+                1 /* new object */);
+  // Like std::vector, relocation copies rather than moves when the move
+  // constructor may throw (TestElement's isn't noexcept), so that a throw
+  // can't leave the original elements moved-from.
+  EXPECT_EQ(call_counts.copy_constructor_calls,
+            1 /* allocating new space and relocating */);
+  EXPECT_EQ(call_counts.move_constructor_calls, 0);
   EXPECT_EQ(call_counts.destructor_calls, 1 + 1);
 
   EXPECT_EQ(call_counts.allocating_new_calls, 0);
@@ -218,9 +223,14 @@ TEST_F(vector_of_optionalCountingFixture, EmplaceWithoutRealloc) {
   EXPECT_EQ(call_counts.constructor_calls, 1);
 
   v.emplace(0);
+  // Like std::vector::emplace, the new value is built before shifting, in
+  // case the arguments refer to an element being shifted, then moved into
+  // place.
   EXPECT_EQ(call_counts.constructor_calls,
-            1 + 1 /* repositioning */ + 1 /* new object*/);
-  EXPECT_EQ(call_counts.destructor_calls, 1);
+            1 + 1 /* new object */ + 1 /* repositioning */ +
+                1 /* moving the new object into place */);
+  EXPECT_EQ(call_counts.destructor_calls,
+            1 /* repositioned original */ + 1 /* the temporary */);
 
   EXPECT_EQ(call_counts.allocating_new_calls, 0);
 }
@@ -246,9 +256,11 @@ TEST_F(vector_of_optionalCountingFixture, Reserve) {
 
   v.reserve(5);
   EXPECT_EQ(call_counts.constructor_calls,
-            1 + 1 /* allocating new space and moving */);
-  EXPECT_EQ(call_counts.move_constructor_calls,
-            1 /* allocating new space and moving */);
+            1 + 1 /* allocating new space and relocating */);
+  // Copied, not moved: TestElement's move constructor isn't noexcept.
+  EXPECT_EQ(call_counts.copy_constructor_calls,
+            1 /* allocating new space and relocating */);
+  EXPECT_EQ(call_counts.move_constructor_calls, 0);
   EXPECT_EQ(call_counts.destructor_calls, 1);
 
   EXPECT_EQ(call_counts.allocating_new_calls, 0);
@@ -286,4 +298,26 @@ TEST_F(vector_of_optionalCountingFixture, Move) {
   EXPECT_EQ(call_counts.constructor_calls, 1);
 
   EXPECT_EQ(call_counts.allocating_new_calls, 0);
+}
+
+namespace {
+struct NothrowMovable {
+  static inline int moves = 0;
+  static inline int copies = 0;
+  NothrowMovable() = default;
+  NothrowMovable(const NothrowMovable&) { ++copies; }
+  NothrowMovable(NothrowMovable&&) noexcept { ++moves; }
+};
+}  // namespace
+
+// Relocation moves elements whose move constructor can't throw.
+TEST(vector_of_optional, RelocationMovesNothrowMovableElements) {
+  NothrowMovable::moves = 0;
+  NothrowMovable::copies = 0;
+  misc::vector_of_optional<NothrowMovable> v;
+  v.emplace_back();
+  v.emplace_back();
+  v.reserve(10);
+  EXPECT_EQ(NothrowMovable::copies, 0);
+  EXPECT_GE(NothrowMovable::moves, 2);
 }

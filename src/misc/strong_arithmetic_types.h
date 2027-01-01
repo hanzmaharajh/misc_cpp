@@ -2,6 +2,7 @@
 
 #include <limits>
 #include <type_traits>
+#include <utility>
 
 namespace misc {
 /// @brief Mixin giving a strong arithmetic type + and +=
@@ -187,7 +188,7 @@ class strong_arithmetic_type
 
   /// @brief Wraps an underlying value
   /// @param i The value to wrap
-  explicit strong_arithmetic_type(base_type i) : _value{i} {}
+  constexpr explicit strong_arithmetic_type(base_type i) : _value{i} {}
 
   /// @brief Returns the wrapped value, dropping the tag
   /// @return A reference to the underlying value
@@ -200,7 +201,42 @@ class strong_arithmetic_type
 }  // namespace misc
 
 namespace std {
+/// @brief numeric_limits for a strong type: the underlying type's
+/// properties, with the value-returning members giving the strong type
+/// rather than the bare underlying one
 template <typename Tag, typename Int, template <class> class... Ops>
 class numeric_limits<misc::strong_arithmetic_type<Tag, Int, Ops...>>
-    : public numeric_limits<Int> {};
+    : public numeric_limits<Int> {
+  using strong_type = misc::strong_arithmetic_type<Tag, Int, Ops...>;
+  using base_limits = numeric_limits<Int>;
+
+ public:
+  static constexpr strong_type min() noexcept {
+    return strong_type{base_limits::min()};
+  }
+  static constexpr strong_type max() noexcept {
+    return strong_type{base_limits::max()};
+  }
+  static constexpr strong_type lowest() noexcept {
+    return strong_type{base_limits::lowest()};
+  }
+  static constexpr strong_type epsilon() noexcept {
+    return strong_type{base_limits::epsilon()};
+  }
+  static constexpr strong_type round_error() noexcept {
+    return strong_type{base_limits::round_error()};
+  }
+  static constexpr strong_type infinity() noexcept {
+    return strong_type{base_limits::infinity()};
+  }
+  static constexpr strong_type quiet_NaN() noexcept {
+    return strong_type{base_limits::quiet_NaN()};
+  }
+  static constexpr strong_type signaling_NaN() noexcept {
+    return strong_type{base_limits::signaling_NaN()};
+  }
+  static constexpr strong_type denorm_min() noexcept {
+    return strong_type{base_limits::denorm_min()};
+  }
+};
 }  // namespace std

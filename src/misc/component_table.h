@@ -32,6 +32,9 @@ namespace misc {
 /// @tparam ...Types The component types. Each must be distinct.
 template <size_t N, typename... Types>
 class component_table {
+  static_assert(sizeof...(Types) <= 64,
+                "component_table tracks presence in at most 64 bits");
+
  protected:
   const static constexpr size_t NUM_COMPONENTS = sizeof...(Types);
   const static constexpr size_t NUM_ENTITIES = N;
@@ -245,6 +248,11 @@ class component_table {
   /// @param pos The row. It must be less than N.
   /// @param ...args The arguments forwarded to the component's constructor
   /// @return A reference to the new component
+  /// @note The component is built with parentheses, as std::make_unique
+  /// and the standard emplace functions do, so that e.g. a std::vector
+  /// component given (3, 7) holds three 7s. Aggregates, which C++17 cannot
+  /// build with parentheses, fall back to braces. If the constructor
+  /// throws, the row is left without this component.
   template <typename Type, typename... Args>
   alt_type_t<index_of_v<Type, Types...>>& emplace_pos(pos_t pos,
                                                       Args&&... args) {
@@ -255,11 +263,17 @@ class component_table {
   /// @copydoc emplace_pos(pos_t, Args&&...)
   template <size_t Alt, typename... Args>
   alt_type_t<Alt>& emplace_pos(pos_t pos, Args&&... args) {
+    using T = alt_type_t<Alt>;
     erase_component_pos<Alt>(pos);
-    presence_arr_t& set_comps = pos_set_arr[pos];
-    set_comps |= bit(Alt);
-    return *new (pos_ptr<Alt>(pos))
-        alt_type_t<Alt>{std::forward<Args>(args)...};
+    T* ptr;
+    if constexpr (std::is_constructible_v<T, Args&&...>) {
+      ptr = new (pos_ptr<Alt>(pos)) T(std::forward<Args>(args)...);
+    } else {
+      ptr = new (pos_ptr<Alt>(pos)) T{std::forward<Args>(args)...};
+    }
+    // Only mark the component present once it exists.
+    pos_set_arr[pos] |= bit(Alt);
+    return *ptr;
   }
 
   /// @brief visit_entity() with the component indices supplied as a
@@ -286,6 +300,29 @@ class component_table {
     return visit_all<Alts...>(std::forward<Func>(func));
   }
 
+ protected:
+  // Rebuilds the free list of rows from the rows id_map actually uses.
+  // Entries [0, pos_free_ind) of the list are the rows in use and
+  // [pos_free_ind, N) the free ones, lowest first, so that new entities
+  // take the lowest free row.
+  void rebuild_pos_free_list() noexcept {
+    std::array<bool, N> used{};
+    size_t in_use = 0;
+    for (id_index_t id = 0; id < N; ++id) {
+      if (id_map[id] < N) {
+        used[id_map[id]] = true;
+        ++in_use;
+      }
+    }
+    size_t next_used = 0;
+    size_t next_free = in_use;
+    for (pos_t pos = 0; pos < N; ++pos) {
+      pos_free_list[used[pos] ? next_used++ : next_free++] = pos;
+    }
+    pos_free_ind = in_use;
+  }
+
+ public:
   /// @brief Refills both free lists so every id and row is available again
   void init_free_lists() {
     std::iota(id_free_list.begin(), id_free_list.end(), 0);
@@ -475,9 +512,7 @@ class component_table {
   template <size_t Alt, typename... Args>
   alt_type_t<Alt>& emplace(entity_id id, Args&&... args) {
     if (!is_alive(id)) throw std::out_of_range("bad entity id");
-    const pos_t pos = id_map[id._index];
-    erase_component_pos<Alt>(pos);
-    return emplace_pos<Alt>(pos, std::forward<Args>(args)...);
+    return emplace_pos<Alt>(id_map[id._index], std::forward<Args>(args)...);
   }
 
   /// @brief Creates an entity with no components
@@ -497,11 +532,18 @@ class component_table {
   /// @param ...args The components to move or copy in
   /// @return A handle to the new entity, or a handle that is not alive if
   /// the table is full
+  /// @note If building a component throws, the new entity is destroyed
+  /// again, leaving the table as it was.
   template <typename... Args>
   entity_id insert(Args&&... args) {
     const entity_id id = create_entity();
     if (!is_alive(id)) return id;
-    ((emplace<std::decay_t<Args>>(id, std::forward<Args>(args))), ...);
+    try {
+      ((emplace<std::decay_t<Args>>(id, std::forward<Args>(args))), ...);
+    } catch (...) {
+      destroy(id);
+      throw;
+    }
     return id;
   }
 
@@ -518,12 +560,19 @@ class component_table {
   }
 
   /// @copydoc create_and_emplace(Args&&...)
+  /// @note If the constructor throws, the new entity is destroyed again,
+  /// leaving the table as it was.
   template <size_t Alt, typename... Args>
   std::tuple<entity_id, alt_type_t<Alt>*> create_and_emplace(Args&&... args) {
     const entity_id id = create_entity();
     if (!is_alive(id)) return {id, nullptr};
-    auto* ptr = &emplace<Alt>(id, std::forward<Args>(args)...);
-    return {id, ptr};
+    try {
+      auto* ptr = &emplace<Alt>(id, std::forward<Args>(args)...);
+      return {id, ptr};
+    } catch (...) {
+      destroy(id);
+      throw;
+    }
   }
 
   /// @brief Calls @p func for every entity that has *all* of the given
@@ -636,6 +685,11 @@ class component_table {
   /// @tparam ...Alts The component indices to group by. Later indices in
   /// the pack rank ahead of earlier ones.
   /// @note Entity ids stay valid; only the rows behind them move.
+  /// @note If a component's move or swap throws, the table stays valid:
+  /// every live id still names a row, no component is leaked, and the free
+  /// lists are consistent. The two entities being exchanged at that moment
+  /// may have swapped only some of their components, and the compaction is
+  /// left unfinished.
   template <size_t... Alts>
   void compact() {
     struct Entry {
@@ -649,8 +703,8 @@ class component_table {
       const auto pos = id_map[id];
       if (pos < N)
         pos_priority = static_cast<presence_arr_t>(
-            ((is_pos_set<Alts>(pos) << bit_priority<Alts, Alts...>::value) |
-             ...));
+            (0 | ... |
+             (is_pos_set<Alts>(pos) << bit_priority<Alts, Alts...>::value)));
 
       entries[id] = Entry{pos, pos_priority};
     }
@@ -673,25 +727,34 @@ class component_table {
       }
     }
 
+    // Which id owns each row (N for none). Each swap below updates id_map
+    // immediately, so that if a component's move or swap throws, every live
+    // id still names the row that holds its components.
+    std::array<id_index_t, N> id_at_pos{};
+    id_at_pos.fill(N);
     for (id_index_t id = 0; id < N; ++id) {
-      pos_t& pos = id_map[id];
-      if (pos < N) {
-        pos = new_pos_of[pos];
-      }
+      if (id_map[id] < N) id_at_pos[id_map[id]] = id;
     }
 
-    for (pos_t i = 0; i < N; i++) {
-      while (i != new_pos_of[i] && new_pos_of[i] < N) {
-        using std::swap;
-        const auto next = new_pos_of[i];
-        swap_entity_components(i, next,
-                               std::make_index_sequence<sizeof...(Types)>());
-        swap(new_pos_of[i], new_pos_of[next]);
+    try {
+      for (pos_t i = 0; i < N; i++) {
+        while (i != new_pos_of[i] && new_pos_of[i] < N) {
+          using std::swap;
+          const auto next = new_pos_of[i];
+          swap_entity_components(i, next,
+                                 std::make_index_sequence<sizeof...(Types)>());
+          swap(new_pos_of[i], new_pos_of[next]);
+          swap(id_at_pos[i], id_at_pos[next]);
+          if (id_at_pos[i] < N) id_map[id_at_pos[i]] = i;
+          if (id_at_pos[next] < N) id_map[id_at_pos[next]] = next;
+        }
       }
+    } catch (...) {
+      rebuild_pos_free_list();
+      throw;
     }
 
-    std::iota(pos_free_list.begin(), pos_free_list.end(), 0);
-    pos_free_ind = id_free_ind;
+    rebuild_pos_free_list();
   }
 
   /// @brief Returns the maximum number of simultaneously live entities

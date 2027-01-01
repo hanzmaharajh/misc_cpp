@@ -174,3 +174,35 @@ TEST(array_of_optional_regression,
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
+
+#include <iterator>
+#include <type_traits>
+
+// Regression test for: fill() with one of the array's own elements read a
+// destroyed object, because emplace() destroys a slot before rebuilding it.
+TEST(array_of_optional_regression, FillWithOwnElement) {
+  misc::array_of_optional<std::string, 3> a;
+  a.emplace(0, std::string(50, 'x'));
+  a.emplace(1, std::string(50, 'y'));
+
+  a.fill(*a[1]);
+
+  for (size_t i = 0; i < a.size(); ++i) {
+    ASSERT_NE(a[i], nullptr);
+    EXPECT_EQ(*a[i], std::string(50, 'y')) << i;
+  }
+}
+
+// Regression test for: the iterator held a reference to its container, so
+// iterators could not be assigned.
+TEST(array_of_optional_regression, IteratorIsAssignable) {
+  using It = misc::array_of_optional<int, 2>::const_iterator;
+  static_assert(std::is_copy_assignable_v<It>);
+  static_assert(std::is_default_constructible_v<It>);
+
+  misc::array_of_optional<int, 2> a;
+  auto it = a.begin();
+  it = a.end();
+  EXPECT_EQ(it, a.end());
+  EXPECT_EQ(std::distance(a.begin(), it), 2);
+}

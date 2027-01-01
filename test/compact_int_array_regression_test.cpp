@@ -181,3 +181,27 @@ TEST(compact_int_vector_regression, PushBackGrowsAndKeepsValues) {
     EXPECT_EQ(v.get(i), i * 7) << "element " << i;
   }
 }
+
+#include <utility>
+
+// Regression test for: moving a compact_int_vector left the source with its
+// old size and capacity but no storage, so using it again wrote through a
+// null pointer.
+TEST(compact_int_vector_regression, MovedFromIsEmptyAndUsable) {
+  misc::compact_int_vector<7> a;
+  for (size_t i = 0; i < 5; ++i) a.push_back(i);
+
+  misc::compact_int_vector<7> b(std::move(a));
+
+  EXPECT_EQ(b.size(), 5u);
+  EXPECT_EQ(b.get(4), 4u);
+  // NOLINTNEXTLINE(bugprone-use-after-move): checking the moved-from state
+  EXPECT_EQ(a.size(), 0u);
+  EXPECT_EQ(a.capacity(), 0u);
+  a.push_back(3);
+  EXPECT_EQ(a.get(0), 3u);
+
+  b = std::move(a);
+  EXPECT_EQ(b.size(), 1u);
+  EXPECT_EQ(a.size(), 0u);
+}
