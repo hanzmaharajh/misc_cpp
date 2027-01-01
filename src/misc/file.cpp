@@ -10,16 +10,34 @@
 namespace misc {
 
 namespace {
-FILE_uptr null_fuptr() { return FILE_uptr{nullptr, nullptr}; }
+FILE_uptr null_fuptr() { return FILE_uptr{nullptr, &std::fclose}; }
 }  // namespace
+
+std::string shell_quote(std::string_view arg) {
+  // Inside single quotes the shell interprets nothing at all, so the only
+  // character needing care is the single quote itself: close the quoted
+  // string, emit an escaped quote, and reopen it.
+  std::string quoted = "'";
+  for (const char c : arg) {
+    if (c == '\'') {
+      quoted += "'\\''";
+    } else {
+      quoted += c;
+    }
+  }
+  quoted += '\'';
+  return quoted;
+}
 
 FILE_uptr fopen_ptr(const char* filename, const char* mode) {
   return FILE_uptr(std::fopen(filename, mode), &std::fclose);
 }
 
 bool FileOpener::register_ext_handler(std::string extension, Handler func) {
+  // try_emplace, not insert_or_assign: an extension that already has a
+  // handler keeps it.
   const auto [_, inserted] =
-      handlers.insert_or_assign(std::move(extension), std::move(func));
+      handlers.try_emplace(std::move(extension), std::move(func));
   return inserted;
 }
 
@@ -35,7 +53,7 @@ FILE_uptr FileOpener::open(const std::filesystem::path& path,
   if (const auto it = handlers.find(path.extension()); it != handlers.end()) {
     return it->second(path, mode);
   }
-  return null_fuptr();
+  return fopen_ptr(path.string().c_str(), mode);
 }
 
 #ifdef __linux__
@@ -45,9 +63,7 @@ FILE_uptr popen_ptr(const char* command, const char* mode) {
 
 bool CommonCompressedFileOpener::is_executable_on_path(
     std::string_view binary) {
-  using namespace std::literals;
-  auto which_cmd = "which '"s;
-  which_cmd.append(binary).append("' > /dev/null 2>&1 "sv);
+  const auto which_cmd = "which " + shell_quote(binary) + " > /dev/null 2>&1";
   return std::system(which_cmd.c_str()) == 0;
 }
 
@@ -76,7 +92,7 @@ FileOpener::Handler CommonCompressedFileOpener::popen_handler(
           const std::filesystem::path& path, const char* mode) {
         if (std::strlen(mode) < 1) return null_fuptr();
         const char* m = "w";
-        std::string cmd = binary + " ";
+        std::string cmd = shell_quote(binary) + " ";
         switch (mode[0]) {
           case 'r':
             cmd.append(read_args);
@@ -91,8 +107,10 @@ FileOpener::Handler CommonCompressedFileOpener::popen_handler(
           default:
             return null_fuptr();
         }
+        // The path is quoted, so that spaces and shell metacharacters in a
+        // file name are passed through literally rather than interpreted.
         cmd += " ";
-        cmd.append(path);
+        cmd += shell_quote(path.native());
         return popen_ptr(cmd.c_str(), m);
       };
 }
@@ -100,7 +118,7 @@ FileOpener::Handler CommonCompressedFileOpener::popen_handler(
 CommonCompressedFileOpener::CommonCompressedFileOpener() {
   using namespace std::literals;
   maybe_register_handler(".gz"s, "gzip"s, "-qcd"s, ">"s, ">>"s);
-  maybe_register_handler(".zstd"s, "zstd"s, "-qcd"s, ">"s, ">>"s);
+  maybe_register_handler(".zst"s, "zstd"s, "-qcd"s, ">"s, ">>"s);
   maybe_register_handler(".xz"s, "xz"s, "-qcd"s, ">"s, ">>"s);
 }
 

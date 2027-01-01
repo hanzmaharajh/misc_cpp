@@ -2,10 +2,13 @@
 
 #include <array>
 #include <bitset>
-#include <cmath>
+#include <cstddef>
+#include <functional>
 #include <iterator>
 #include <memory>
+#include <new>
 #include <type_traits>
+#include <utility>
 
 namespace misc {
 
@@ -26,18 +29,40 @@ class array_of_optional {
     return reinterpret_cast<const T*>(storage);
   }
 
+  // Copies (or moves) every engaged slot of o into this array, which must be
+  // empty. Each slot is marked engaged only once its value exists, so if a
+  // constructor throws, the values built so far are destroyed again and
+  // this array is left empty.
+  // std::less gives a total order even over unrelated pointers, where the
+  // built-in < does not.
+  [[nodiscard]] bool points_into_storage(const T* p) const {
+    return !std::less<const T*>{}(p, data()) &&
+           std::less<const T*>{}(p, data() + N);
+  }
+
+  void fill_from(const T& t) {
+    for (size_t i = 0; i < size(); ++i) {
+      emplace(i, t);
+    }
+  }
+
   template <typename Array>
   void copy_to_empty_arr(Array&& o) {
-    for (size_t i = 0; i < size(); ++i) {
-      if (auto* ptr = o[i]) {
-        if constexpr (std::is_rvalue_reference_v<decltype(o)>) {
-          new (data() + i) T(std::move(*ptr));
-        } else {
-          new (data() + i) T(*ptr);
+    try {
+      for (size_t i = 0; i < size(); ++i) {
+        if (auto* ptr = o[i]) {
+          if constexpr (std::is_rvalue_reference_v<decltype(o)>) {
+            new (data() + i) T(std::move(*ptr));
+          } else {
+            new (data() + i) T(*ptr);
+          }
+          is_set[i] = true;
         }
       }
+    } catch (...) {
+      clear();
+      throw;
     }
-    is_set = o.is_set;
   }
 
  public:
@@ -67,11 +92,14 @@ class array_of_optional {
     /// @param index The slot index
     /// @param arro The container iterated over. It must outlive the iterator.
     const_iterator(size_t index, const array_of_optional& arro)
-        : ind(index), arr(arro) {}
+        : ind(index), arr(&arro) {}
+
+    /// @brief Constructs a singular iterator, which may only be assigned to
+    const_iterator() = default;
 
     /// @brief Returns a handle to the current slot's value
     /// @return A pointer to the value, or nullptr if the slot is empty
-    reference operator*() const { return arr[ind]; }
+    reference operator*() const { return (*arr)[ind]; }
 
     /// @brief Returns a handle to the slot @p diff positions away
     /// @param diff The offset from this iterator
@@ -159,7 +187,7 @@ class array_of_optional {
     /// @return true if both refer to the same slot of the same container
     friend bool operator==(const const_iterator& lhs,
                            const const_iterator& rhs) {
-      return lhs.ind == rhs.ind && &lhs.arr == &rhs.arr;
+      return lhs.ind == rhs.ind && lhs.arr == rhs.arr;
     };
     /// @copydoc operator==()
     friend bool operator!=(const const_iterator& lhs,
@@ -191,8 +219,9 @@ class array_of_optional {
     }
 
    private:
-    size_t ind;
-    const array_of_optional& arr;
+    size_t ind = 0;
+    // A pointer rather than a reference, so that iterators can be assigned.
+    const array_of_optional* arr = nullptr;
   };
 
   /// @brief Constructs an array with every slot empty
@@ -200,21 +229,25 @@ class array_of_optional {
 
   /// @brief Copies every engaged slot of @p o, leaving the rest empty
   /// @param o The array to copy
-  array_of_optional(const array_of_optional& o) noexcept {
+  array_of_optional(const array_of_optional& o) noexcept(
+      std::is_nothrow_copy_constructible_v<T>) {
     copy_to_empty_arr(o);
   }
 
   /// @brief Moves every engaged slot of @p o, leaving the rest empty
   /// @param o The array to move from. Its slots stay engaged, holding
   /// moved-from values.
-  array_of_optional(array_of_optional&& o) noexcept {
+  array_of_optional(array_of_optional&& o) noexcept(
+      std::is_nothrow_move_constructible_v<T>) {
     copy_to_empty_arr(std::move(o));
   }
 
   /// @brief Replaces the contents with a copy of @p o
   /// @param o The array to copy
   /// @return *this
-  array_of_optional& operator=(const array_of_optional& o) noexcept {
+  /// @note If copying an element throws, this array is left empty.
+  array_of_optional& operator=(const array_of_optional& o) noexcept(
+      std::is_nothrow_copy_constructible_v<T>) {
     if (&o != this) {
       clear();
       copy_to_empty_arr(o);
@@ -225,7 +258,9 @@ class array_of_optional {
   /// @brief Replaces the contents with the values moved out of @p o
   /// @param o The array to move from
   /// @return *this
-  array_of_optional& operator=(array_of_optional&& o) noexcept {
+  /// @note If moving an element throws, this array is left empty.
+  array_of_optional& operator=(array_of_optional&& o) noexcept(
+      std::is_nothrow_move_constructible_v<T>) {
     if (&o != this) {
       clear();
       copy_to_empty_arr(std::move(o));
@@ -238,9 +273,12 @@ class array_of_optional {
 
   /// @brief Exchanges contents with @p o
   /// @param o The array to exchange with
+  /// @note If a move throws, both arrays stay valid, with nothing leaked,
+  /// but their contents may be partly exchanged.
   /// @note The elements are moved rather than the raw storage bytes being
   /// exchanged, since T need not be trivially relocatable.
-  void swap(array_of_optional& o) noexcept {
+  void swap(array_of_optional& o) noexcept(
+      std::is_nothrow_move_constructible_v<T>) {
     array_of_optional tmp(std::move(*this));
     *this = std::move(o);
     o = std::move(tmp);
@@ -249,7 +287,8 @@ class array_of_optional {
   /// @brief Exchanges the contents of @p lhs and @p rhs
   /// @param lhs The first array
   /// @param rhs The second array
-  friend void swap(array_of_optional& lhs, array_of_optional& rhs) noexcept {
+  friend void swap(array_of_optional& lhs, array_of_optional& rhs) noexcept(
+      std::is_nothrow_move_constructible_v<T>) {
     lhs.swap(rhs);
   }
 
@@ -297,21 +336,27 @@ class array_of_optional {
   /// @param pos The slot index. It must be less than size().
   /// @param ...args The arguments forwarded to T's constructor
   /// @return A reference to the new value
+  /// @note If the constructor throws, the slot is left empty.
   template <typename... Args>
   T& emplace(size_t pos, Args&&... args) {
-    auto* ptr = data() + pos;
-    if (is_set[pos]) {
-      std::destroy_at(ptr);
-    }
+    erase(pos);
+    T* const ptr = new (data() + pos) T(std::forward<Args>(args)...);
+    // Only mark the slot once the value exists.
     is_set[pos] = true;
-    return *new (ptr) T(std::forward<Args>(args)...);
+    return *ptr;
   }
 
   /// @brief Assigns a copy of @p t to every slot, engaging all of them
-  /// @param t The value to copy into each slot
+  /// @param t The value to copy into each slot. It may be one of this
+  /// array's own elements.
   void fill(const T& t) {
-    for (size_t i = 0; i < size(); ++i) {
-      emplace(i, t);
+    // emplace() destroys a slot before rebuilding it, so if t lives in this
+    // array, work from a copy of it.
+    if (points_into_storage(std::addressof(t))) {
+      const T value(t);
+      fill_from(value);
+    } else {
+      fill_from(t);
     }
   }
 

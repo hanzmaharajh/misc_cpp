@@ -107,3 +107,24 @@ TEST(allocated_storages_regression, BlockIsAlignedForLargestType) {
   const auto addr = reinterpret_cast<uintptr_t>(double_range.begin());
   EXPECT_EQ(addr % alignof(double), 0u);
 }
+
+#include <utility>
+
+// Regression test for: a moved-from allocated_storages kept its array
+// lengths while losing its block, so get() described arrays that weren't
+// there.
+TEST(allocated_storages_regression, MovedFromHasEmptyArrays) {
+  misc::allocated_storages<int, double> a(3, 4);
+
+  misc::allocated_storages<int, double> b(std::move(a));
+
+  EXPECT_EQ(b.get<0>().size(), 3u);
+  EXPECT_EQ(b.get<1>().size(), 4u);
+  // NOLINTNEXTLINE(bugprone-use-after-move): checking the moved-from state
+  EXPECT_EQ(a.get<0>().size(), 0u);
+  EXPECT_EQ(a.get<1>().size(), 0u);
+
+  a = std::move(b);
+  EXPECT_EQ(a.get<1>().size(), 4u);
+  EXPECT_EQ(b.get<1>().size(), 0u);
+}

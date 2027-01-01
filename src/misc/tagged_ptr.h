@@ -1,5 +1,9 @@
 #pragma once
+#include <cassert>
 #include <climits>
+#include <cstddef>
+#include <cstdint>
+#include <tuple>
 
 #include "log2.h"
 #include "pack_manipulation.h"
@@ -28,8 +32,13 @@ class tagged_ptr {
  protected:
   static_assert(tag_bit_width > 0, "alignment doesn't allow space for tag");
   uintptr_t m_ptr;
-  static constexpr const uintptr_t tag_mask = (1 << tag_bit_width) - 1;
+  static constexpr const uintptr_t tag_mask =
+      (uintptr_t{1} << tag_bit_width) - 1;
   static constexpr const uintptr_t ptr_mask = ~tag_mask;
+
+  // The raw pointer-and-tag bits, for the owning wrappers' move operations.
+  [[nodiscard]] uintptr_t raw() const { return m_ptr; }
+  void set_raw(uintptr_t raw_value) { m_ptr = raw_value; }
 
  public:
   /// @brief Constructs a tagged pointer
@@ -77,6 +86,10 @@ template <typename T, size_t Align>
 class tagged_ptr<T[], Align> : private tagged_ptr<T, Align> {
   using base_type = tagged_ptr<T, Align>;
 
+ protected:
+  using base_type::raw;
+  using base_type::set_raw;
+
  public:
   using base_type::get;
   using base_type::reset;
@@ -108,9 +121,8 @@ class unique_tagged_ptr : private tagged_ptr<T> {
 
   /// @brief Takes over ownership from @p o
   /// @param o The pointer to move from. It is left empty.
-  unique_tagged_ptr(unique_tagged_ptr&& o) noexcept {
-    this->m_ptr = o.m_ptr;
-    o.m_ptr = 0;
+  unique_tagged_ptr(unique_tagged_ptr&& o) noexcept : base_type(o) {
+    o.set_raw(0);
   }
 
   /// @copydoc unique_tagged_ptr(const unique_tagged_ptr&)
@@ -119,10 +131,12 @@ class unique_tagged_ptr : private tagged_ptr<T> {
   /// @brief Deletes the current pointee and takes over ownership from @p o
   /// @param o The pointer to move from. It is left empty.
   /// @return *this
-  unique_tagged_ptr& operator=(unique_tagged_ptr&& o) {
-    reset(nullptr);
-    this->m_ptr = o.m_ptr;
-    o.m_ptr = 0;
+  unique_tagged_ptr& operator=(unique_tagged_ptr&& o) noexcept {
+    if (&o != this) {
+      delete get();
+      this->set_raw(o.raw());
+      o.set_raw(0);
+    }
     return *this;
   }
 
@@ -159,9 +173,8 @@ class unique_tagged_ptr<T[]> : private tagged_ptr<T[]> {
 
   /// @brief Takes over ownership from @p o
   /// @param o The pointer to move from. It is left empty.
-  unique_tagged_ptr(unique_tagged_ptr&& o) noexcept {
-    this->m_ptr = o.m_ptr;
-    o.m_ptr = 0;
+  unique_tagged_ptr(unique_tagged_ptr&& o) noexcept : base_type(o) {
+    o.set_raw(0);
   }
 
   /// @copydoc unique_tagged_ptr(const unique_tagged_ptr&)
@@ -170,10 +183,12 @@ class unique_tagged_ptr<T[]> : private tagged_ptr<T[]> {
   /// @brief Deletes the current array and takes over ownership from @p o
   /// @param o The pointer to move from. It is left empty.
   /// @return *this
-  unique_tagged_ptr& operator=(unique_tagged_ptr&& o) {
-    reset(nullptr);
-    this->m_ptr = o.m_ptr;
-    o.m_ptr = 0;
+  unique_tagged_ptr& operator=(unique_tagged_ptr&& o) noexcept {
+    if (&o != this) {
+      delete[] get();
+      this->set_raw(o.raw());
+      o.set_raw(0);
+    }
     return *this;
   }
 
@@ -217,7 +232,9 @@ class variant_tagged_ptr : private tagged_ptr<char, Align> {
   }
 
  public:
-  static_assert(sizeof...(Types) <= base_type::tag_mask);
+  // Tags run from 0 to tag_mask, so tag_mask + 1 alternatives fit.
+  static_assert(sizeof...(Types) <= base_type::tag_mask + 1,
+                "alignment leaves too few tag bits for this many types");
 
   // TODO Should I use this check? It's more limiting. Not using it is more
   // dangerous, but maybe this is an advanced class that users should be aware

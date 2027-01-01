@@ -9,6 +9,8 @@
 #include <vector>
 
 using namespace std::chrono_literals;
+using misc::CachingStrategy;
+using misc::LRUCache;
 
 // A clock struct to test with
 struct TestClock {

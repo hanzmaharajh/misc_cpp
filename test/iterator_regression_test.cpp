@@ -93,3 +93,22 @@ TEST(iterator_regression, ChainIteratorEqualityAcrossRanges) {
   ++it;
   EXPECT_EQ(it, end);
 }
+
+#include <type_traits>
+
+// Regression test for: limit_back_insert_iterator held a reference to its
+// container, so it could not be assigned, as output iterators must be.
+TEST(limit_back_insert_iterator_regression, IsAssignable) {
+  using It = misc::limit_back_insert_iterator<std::vector<int>>;
+  static_assert(std::is_copy_assignable_v<It>);
+
+  std::vector<int> a;
+  std::vector<int> b;
+  It it(1, a);
+  it = It(2, b);
+  *it = 1;
+  *it = 2;
+  *it = 3;
+  EXPECT_TRUE(a.empty());
+  EXPECT_EQ(b, (std::vector<int>{1, 2}));
+}

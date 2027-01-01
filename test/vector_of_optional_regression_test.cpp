@@ -371,3 +371,98 @@ TEST(vector_of_optional_regression, SwapExchangesContents) {
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
+
+#include <iterator>
+#include <type_traits>
+
+// Regression test for: push_back() of one of the vector's own elements when
+// it was full. Reallocating moved the elements out and freed the old block
+// before the argument -- a reference into that block -- was copied, so the
+// new element was built from a moved-from (and freed) value.
+TEST(vector_of_optional_regression, PushBackOwnElementWhenFull) {
+  misc::vector_of_optional<std::string> v;
+  v.push_back(std::string(100, 'a'));
+  ASSERT_EQ(v.size(), v.capacity());
+  ASSERT_NE(v[0], nullptr);
+
+  v.push_back(*v[0]);
+
+  ASSERT_EQ(v.size(), 2u);
+  ASSERT_NE(v[0], nullptr);
+  ASSERT_NE(v[1], nullptr);
+  EXPECT_EQ(*v[0], std::string(100, 'a'));
+  EXPECT_EQ(*v[1], std::string(100, 'a'));
+}
+
+// Regression test for: fill() with one of the vector's own elements.
+// emplace_at() destroys a slot before building the new value, so filling
+// over the element being copied from read a destroyed object.
+TEST(vector_of_optional_regression, FillWithOwnElement) {
+  misc::vector_of_optional<std::string> v;
+  v.push_back(std::string(50, 'x'));
+  v.push_back(std::string(50, 'y'));
+  v.push_back(std::string(50, 'z'));
+
+  ASSERT_NE(v[1], nullptr);
+  v.fill(*v[1]);
+
+  for (size_t i = 0; i < v.size(); ++i) {
+    ASSERT_NE(v[i], nullptr) << i;
+    EXPECT_EQ(*v[i], std::string(50, 'y')) << i;
+  }
+}
+
+// Regression test for: inserting a copy of one of the vector's own elements
+// in the middle, both with spare capacity (the element is shifted before
+// it is copied) and without (it is moved to a new block).
+TEST(vector_of_optional_regression, InsertOwnElement) {
+  for (const bool spare_capacity : {true, false}) {
+    misc::vector_of_optional<std::string> v;
+    if (spare_capacity) v.reserve(8);
+    v.push_back(std::string(40, 'a'));
+    v.push_back(std::string(40, 'b'));
+
+    ASSERT_NE(v[1], nullptr);
+    v.emplace(0, *v[1]);
+
+    ASSERT_EQ(v.size(), 3u);
+    for (size_t i = 0; i < 3; ++i) ASSERT_NE(v[i], nullptr) << i;
+    EXPECT_EQ(*v[0], std::string(40, 'b')) << spare_capacity;
+    EXPECT_EQ(*v[1], std::string(40, 'a')) << spare_capacity;
+    EXPECT_EQ(*v[2], std::string(40, 'b')) << spare_capacity;
+  }
+}
+
+TEST(vector_of_optional_regression, EmplaceNulloptInsertsAnEmptySlot) {
+  for (const bool spare_capacity : {true, false}) {
+    misc::vector_of_optional<int> v;
+    if (spare_capacity) v.reserve(8);
+    for (int i = 1; i <= 3; ++i) v.emplace_back(i);
+
+    EXPECT_EQ(v.emplace(1, std::nullopt), nullptr);
+
+    ASSERT_EQ(v.size(), 4u);
+    ASSERT_NE(v[0], nullptr);
+    EXPECT_EQ(*v[0], 1);
+    EXPECT_EQ(v[1], nullptr);
+    ASSERT_NE(v[2], nullptr);
+    ASSERT_NE(v[3], nullptr);
+    EXPECT_EQ(*v[2], 2);
+    EXPECT_EQ(*v[3], 3);
+  }
+}
+
+// Regression test for: the iterator held a reference to its container, so
+// iterators could not be assigned -- which every standard algorithm needs.
+TEST(vector_of_optional_regression, IteratorIsAssignable) {
+  using It = misc::vector_of_optional<int>::const_iterator;
+  static_assert(std::is_copy_assignable_v<It>);
+  static_assert(std::is_default_constructible_v<It>);
+
+  misc::vector_of_optional<int> v;
+  v.emplace_back(1);
+  auto it = v.begin();
+  it = v.end();
+  EXPECT_EQ(it, v.end());
+  EXPECT_EQ(std::distance(v.begin(), it), 1);
+}

@@ -6,6 +6,8 @@
 
 #ifdef __linux__
 
+#include <unistd.h>
+
 class CommonCompressedFileOpenerFixture
     : public misc::CommonCompressedFileOpener,
       public testing::Test {
@@ -14,8 +16,13 @@ class CommonCompressedFileOpenerFixture
     std::string name =
         ::testing::UnitTest::GetInstance()->current_test_info()->name();
     name += "XXXXXX";
-    const auto& r = mkstemp(name.data());
-    if (r == -1) throw std::runtime_error("Failed to create temp file");
+    const auto fd = mkstemp(name.data());
+    if (fd == -1) throw std::runtime_error("Failed to create temp file");
+    // mkstemp only reserved a unique name; the test uses that name plus an
+    // extension, so don't leave the placeholder file (or its descriptor)
+    // behind.
+    close(fd);
+    std::remove(name.c_str());
     name += ext;
     return name;
   }

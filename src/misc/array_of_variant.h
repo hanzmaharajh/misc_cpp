@@ -4,7 +4,13 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
+#include <functional>
+#include <memory>
+#include <new>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 #include <variant>
 
 #include "compact_int_array.h"
@@ -94,12 +100,82 @@ class array_of_variant {
     copy_element_to_empty_arr<0>(std::forward<Array>(o), pos);
   }
 
+  // Builds every slot of this array from o's, in storage that currently
+  // holds no objects at all. If a constructor throws, the slots built so far
+  // are destroyed again -- leaving the storage holding no objects, as it
+  // started -- and the exception propagates.
   template <typename Array>
-  void copy_to_empty_arr(Array&& o) {
-    for (size_t i = 0; i < size(); ++i) {
-      copy_element_to_empty_arr(std::forward<Array>(o), i);
+  void copy_to_raw_storage(Array&& o) {
+    size_t i = 0;
+    try {
+      for (; i < size(); ++i) {
+        copy_element_to_empty_arr(std::forward<Array>(o), i);
+        alternatives.set(i, o.alternatives.get(i));
+      }
+    } catch (...) {
+      for (size_t j = 0; j < i; ++j) destroy_at(j);
+      throw;
     }
-    alternatives = o.alternatives;
+  }
+
+  // Puts a value-initialised alternative 0 into slot pos, whose storage
+  // must hold no object. This is how a slot is kept from being valueless
+  // when building another value in it throws. If alternative 0's own
+  // value-initialisation throws there is nothing left to fall back to, so
+  // that terminates -- as it does if alternative 0 cannot be
+  // value-initialised at all.
+  void restore_default(size_t pos) noexcept {
+    if constexpr (std::is_default_constructible_v<alt_type_t<0>>) {
+      new (&storage[pos]) alt_type_t<0>{};
+      alternatives.set(pos, 0);
+    } else {
+      (void)pos;
+      std::terminate();
+    }
+  }
+
+  // Assignment helper: clears this array, then builds it from o. If that
+  // throws, every slot is reset to a value-initialised alternative 0.
+  template <typename Array>
+  void assign_from(Array&& o) {
+    clear();
+    try {
+      copy_to_raw_storage(std::forward<Array>(o));
+    } catch (...) {
+      for (size_t i = 0; i < size(); ++i) restore_default(i);
+      throw;
+    }
+  }
+
+  // Fills every slot, in storage holding no objects, with a
+  // value-initialised alternative 0. If one throws, those already built are
+  // destroyed again and the exception propagates.
+  void construct_defaults() {
+    size_t i = 0;
+    try {
+      for (; i < N; ++i) {
+        new (&storage[i]) alt_type_t<0>{};
+        alternatives.set(i, 0);
+      }
+    } catch (...) {
+      for (size_t j = 0; j < i; ++j) destroy_at(j);
+      throw;
+    }
+  }
+
+  [[nodiscard]] bool points_into_storage(const void* p) const {
+    const auto* const b = reinterpret_cast<const unsigned char*>(storage);
+    const auto* const e = reinterpret_cast<const unsigned char*>(storage + N);
+    const auto* const q = static_cast<const unsigned char*>(p);
+    return !std::less<const unsigned char*>{}(q, b) &&
+           std::less<const unsigned char*>{}(q, e);
+  }
+
+  template <size_t Alt, typename T>
+  void fill_from(const T& t) {
+    for (size_t i = 0; i < size(); ++i) {
+      emplace<Alt>(i, t);
+    }
   }
 
   template <size_t Alt>
@@ -142,43 +218,45 @@ class array_of_variant {
  public:
   /// @brief Constructs an array holding a value-initialised alternative 0
   /// in every slot
-  array_of_variant() noexcept {
-    for (size_t i = 0; i < N; ++i) {
-      alternatives.set(i, 0);
-      new (&storage[i]) alt_type_t<0>{};
-    }
+  array_of_variant() noexcept(
+      std::is_nothrow_default_constructible_v<alt_type_t<0>>) {
+    construct_defaults();
   }
 
   /// @brief Copies every slot of @p o, alternative and value alike
   /// @param o The array to copy
-  array_of_variant(const array_of_variant& o) noexcept { copy_to_empty_arr(o); }
+  array_of_variant(const array_of_variant& o) noexcept(
+      (std::is_nothrow_copy_constructible_v<Types> && ...)) {
+    copy_to_raw_storage(o);
+  }
 
   /// @brief Moves every slot of @p o
   /// @param o The array to move from. Its slots keep their alternatives and
   /// hold moved-from values.
-  array_of_variant(array_of_variant&& o) noexcept {
-    copy_to_empty_arr(std::move(o));
+  array_of_variant(array_of_variant&& o) noexcept(
+      (std::is_nothrow_move_constructible_v<Types> && ...)) {
+    copy_to_raw_storage(std::move(o));
   }
 
   /// @brief Replaces the contents with a copy of @p o
   /// @param o The array to copy
   /// @return *this
-  array_of_variant& operator=(const array_of_variant& o) noexcept {
-    if (&o != this) {
-      clear();
-      copy_to_empty_arr(o);
-    }
+  /// @note If copying a value throws, every slot is left holding a
+  /// value-initialised alternative 0.
+  array_of_variant& operator=(const array_of_variant& o) noexcept(
+      (std::is_nothrow_copy_constructible_v<Types> && ...)) {
+    if (&o != this) assign_from(o);
     return *this;
   }
 
   /// @brief Replaces the contents with the values moved out of @p o
   /// @param o The array to move from
   /// @return *this
-  array_of_variant& operator=(array_of_variant&& o) noexcept {
-    if (&o != this) {
-      clear();
-      copy_to_empty_arr(std::move(o));
-    }
+  /// @note If moving a value throws, every slot is left holding a
+  /// value-initialised alternative 0.
+  array_of_variant& operator=(array_of_variant&& o) noexcept(
+      (std::is_nothrow_move_constructible_v<Types> && ...)) {
+    if (&o != this) assign_from(std::move(o));
     return *this;
   }
 
@@ -187,9 +265,12 @@ class array_of_variant {
 
   /// @brief Exchanges contents with @p o
   /// @param o The array to exchange with
+  /// @note If a move throws, both arrays stay valid, with nothing leaked,
+  /// but their contents may be partly exchanged.
   /// @note The elements are moved rather than the raw storage bytes being
   /// exchanged, since the alternatives need not be trivially relocatable.
-  void swap(array_of_variant& o) noexcept {
+  void swap(array_of_variant& o) noexcept(
+      (std::is_nothrow_move_constructible_v<Types> && ...)) {
     array_of_variant tmp(std::move(*this));
     *this = std::move(o);
     o = std::move(tmp);
@@ -198,7 +279,8 @@ class array_of_variant {
   /// @brief Exchanges the contents of @p lhs and @p rhs
   /// @param lhs The first array
   /// @param rhs The second array
-  friend void swap(array_of_variant& lhs, array_of_variant& rhs) noexcept {
+  friend void swap(array_of_variant& lhs, array_of_variant& rhs) noexcept(
+      (std::is_nothrow_move_constructible_v<Types> && ...)) {
     lhs.swap(rhs);
   }
 
@@ -322,11 +404,21 @@ class array_of_variant {
   /// @param pos The slot index. It must be less than N.
   /// @param ...args The arguments forwarded to the alternative's constructor
   /// @return A reference to the new value
+  /// @note If the constructor throws, the slot is left holding a
+  /// value-initialised alternative 0 rather than no value at all.
   template <size_t Alt, typename... Args>
   alt_type_t<Alt>& emplace(size_t pos, Args&&... args) {
     destroy_at(pos);
-    alternatives.set(pos, Alt);
-    return *new (&storage[pos]) alt_type_t<Alt>(std::forward<Args>(args)...);
+    try {
+      auto* const ptr =
+          new (&storage[pos]) alt_type_t<Alt>(std::forward<Args>(args)...);
+      // Only record the alternative once its value exists.
+      alternatives.set(pos, Alt);
+      return *ptr;
+    } catch (...) {
+      restore_default(pos);
+      throw;
+    }
   }
 
   /// @brief Sets every slot to a @p Type constructed from @p t
@@ -342,11 +434,17 @@ class array_of_variant {
   /// @brief Sets every slot to alternative @p Alt constructed from @p t
   /// @tparam Alt The alternative index to construct
   /// @tparam T The argument type
-  /// @param t The value each slot's alternative is constructed from
+  /// @param t The value each slot's alternative is constructed from. It may
+  /// be one of this array's own values.
   template <size_t Alt, typename T>
   void fill(const T& t) {
-    for (size_t i = 0; i < size(); ++i) {
-      emplace<Alt>(i, t);
+    // emplace() destroys a slot before rebuilding it, so if t lives in this
+    // array, work from a copy of it.
+    if (points_into_storage(std::addressof(t))) {
+      const T value(t);
+      fill_from<Alt>(value);
+    } else {
+      fill_from<Alt>(t);
     }
   }
 

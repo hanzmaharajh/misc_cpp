@@ -176,3 +176,27 @@ TEST(array_of_variant_regression, AlternativeIndexStorageIsNotOversized) {
   EXPECT_EQ(sizeof(two_alts::alternatives_type::storage), 1u);
   EXPECT_EQ(sizeof(four_alts::alternatives_type::storage), 2u);
 }
+
+// Regression test for: fill() with one of the array's own values read a
+// destroyed object, because emplace() destroys a slot before rebuilding it.
+TEST(array_of_variant_regression, FillWithOwnValue) {
+  misc::array_of_variant<3, int, std::string> a;
+  a.emplace<std::string>(1, std::string(50, 'q'));
+
+  a.fill<std::string>(a.get<std::string>(1));
+
+  for (size_t i = 0; i < a.size(); ++i) {
+    EXPECT_EQ(a.get<std::string>(i), std::string(50, 'q')) << i;
+  }
+}
+
+// Regression test for: the copy and move operations were unconditionally
+// noexcept, so a throwing copy called std::terminate.
+TEST(array_of_variant_regression, NoexceptFollowsTheAlternatives) {
+  static_assert(
+      std::is_nothrow_copy_constructible_v<misc::array_of_variant<2, int, char>>);
+  static_assert(!std::is_nothrow_copy_constructible_v<
+                misc::array_of_variant<2, int, std::string>>);
+  static_assert(std::is_nothrow_move_constructible_v<
+                misc::array_of_variant<2, int, std::string>>);
+}

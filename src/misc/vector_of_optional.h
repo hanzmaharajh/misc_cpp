@@ -1,8 +1,14 @@
 #pragma once
 
+#include <algorithm>
 #include <cassert>
 #include <climits>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <iterator>
+#include <memory>
+#include <new>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -16,6 +22,15 @@ namespace misc {
 /// is empty -- roughly a std::vector<std::optional<T>>, but with the "is
 /// set" flags packed into a bitmap that shares a single allocation with the
 /// elements rather than one flag per element.
+///
+/// Exception safety follows std::vector. If an operation throws, the vector
+/// is always left valid, with nothing leaked. Appending (emplace_back,
+/// push_back), reserve(), copy assignment, and inserting when that
+/// reallocates, all leave the vector unchanged if they throw -- values are
+/// moved to a new allocation only when their move can't throw, and are
+/// copied otherwise. Shifting values in place (emplace() without
+/// reallocating, erase()) can only promise that the vector stays valid if
+/// a move throws.
 /// @tparam T The element type
 template <typename T>
 class vector_of_optional {
@@ -60,23 +75,66 @@ class vector_of_optional {
     misc::set_bit(range.begin(), false, i);
   }
 
-  static size_t exp_reallocation_size(size_t s) {
-    return std::max<size_t>(2 * (s - 1), 1);
+  // The capacity to grow to when at least s slots are needed: at least
+  // double the current one, so that a run of insertions reallocates only
+  // O(log n) times.
+  [[nodiscard]] size_t grown_capacity(size_t s) const {
+    return std::max(s, 2 * capacity());
+  }
+
+  static constexpr size_t no_gap = static_cast<size_t>(-1);
+
+  template <typename... Args>
+  static constexpr bool is_nullopt_v =
+      sizeof...(Args) == 1 &&
+      (std::is_same_v<std::remove_cv_t<std::remove_reference_t<Args>>,
+                      std::nullopt_t> && ...);
+
+  // Moves every engaged slot of the current storage into `to`, which must
+  // hold no values, at the same index -- or one further along for slots at
+  // or after `gap`, leaving a hole there.
+  //
+  // Like std::vector, this moves only if T's move constructor cannot throw
+  // (or T cannot be copied), and copies otherwise. So if a constructor
+  // throws, the current storage still holds every value intact: everything
+  // already built in `to` (including anything the caller had built there)
+  // is destroyed again and the exception propagates.
+  void move_elements_into(allocated_storages<uint8_t, T>& to,
+                          size_t gap = no_gap) {
+    auto from_data = storages.template get<DATA_STORE_IND>();
+    auto from_bits = storages.template get<BITS_STORE_IND>();
+    auto to_data = to.template get<DATA_STORE_IND>();
+    auto to_bits = to.template get<BITS_STORE_IND>();
+    try {
+      for (size_t i = 0; i < from_data.size(); ++i) {
+        if (!is_bit_set(i, from_bits)) continue;
+        const size_t to_pos = i + (i >= gap ? size_t{1} : size_t{0});
+        if (to_pos >= to_data.size()) continue;
+        new (to_data.begin() + to_pos) T(std::move_if_noexcept(from_data[i]));
+        misc::set_bit(to_bits.begin(), true, to_pos);
+      }
+    } catch (...) {
+      destroy_arr_elements(to);
+      throw;
+    }
+  }
+
+  // Swaps in `to` as the storage and destroys what is left in the old one.
+  void adopt_storages(allocated_storages<uint8_t, T>& to) noexcept {
+    using std::swap;
+    swap(storages, to);
+    destroy_arr_elements(to);
   }
 
   void maybe_reallocate_and_copy_exact(size_t s) {
     auto tmp_storages = make_storages(s);
-
-    this->copy_to_empty_storages(std::move(storages), tmp_storages);
-
-    using std::swap;
-    swap(storages, tmp_storages);
-    destroy_arr_elements(tmp_storages);
+    move_elements_into(tmp_storages);
+    adopt_storages(tmp_storages);
   }
 
   void maybe_reallocate_and_copy(size_t s) {
     if (capacity() >= s) return;
-    maybe_reallocate_and_copy_exact(exp_reallocation_size(s));
+    maybe_reallocate_and_copy_exact(grown_capacity(s));
   }
 
   static void destroy_arr_elements(allocated_storages<uint8_t, T>& storages) {
@@ -85,36 +143,49 @@ class vector_of_optional {
     for (size_t i = 0; i < data_range.size(); ++i) {
       if (is_bit_set(i, bits_range)) {
         std::destroy_at(data_range.begin() + i);
+        misc::set_bit(bits_range.begin(), false, i);
       }
     }
-
-    std::destroy_n(bits_range.begin(), bits_range.size());
   }
 
-  template <typename Array1, typename Array2>
-  static void copy_to_empty_storages(Array1&& from, Array2&& to) {
-    auto to_data_range = to.template get<DATA_STORE_IND>();
-    auto from_data_range = from.template get<DATA_STORE_IND>();
+  // Builds a value in slot pos of `to`, which must be empty, and marks it.
+  template <typename... Args>
+  static T* construct_in(allocated_storages<uint8_t, T>& to, size_t pos,
+                         Args&&... args) {
+    T* const ptr = new (to.template get<DATA_STORE_IND>().begin() + pos)
+        T(std::forward<Args>(args)...);
+    misc::set_bit(to.template get<BITS_STORE_IND>().begin(), true, pos);
+    return ptr;
+  }
 
-    auto to_bits_range = to.template get<BITS_STORE_IND>();
-    auto from_bits_range = from.template get<BITS_STORE_IND>();
+  // std::less gives a total order even over unrelated pointers, where the
+  // built-in < does not.
+  [[nodiscard]] bool points_into_storage(const T* p) {
+    return !std::less<const T*>{}(p, data()) &&
+           std::less<const T*>{}(p, data() + capacity());
+  }
 
-    // `to` may be smaller than `from` (a shrinking reallocation), so both
-    // loops have to stop at whichever range runs out first.
-    const auto bits_to_copy =
-        std::min(from_bits_range.size(), to_bits_range.size());
-    std::copy_n(from_bits_range.begin(), bits_to_copy, to_bits_range.begin());
-
-    const auto elements_to_copy =
-        std::min(from_data_range.size(), to_data_range.size());
-    for (size_t i = 0; i < elements_to_copy; ++i) {
-      if (is_bit_set(i, from_bits_range)) {
-        if constexpr (std::is_rvalue_reference_v<Array1&&>) {
-          new (to_data_range.begin() + i) T(std::move(from_data_range[i]));
-        } else {
-          new (to_data_range.begin() + i) T(from_data_range[i]);
-        }
+  // Moves the values in [pos, size()) one slot along, leaving slot pos
+  // empty. There must be room for one more slot.
+  //
+  // If a move throws, the vector stays valid -- every value is destroyed
+  // exactly once, by the destructor at the latest -- but the slots from pos
+  // on may have been partly shifted, as with std::vector::insert for a type
+  // whose move can throw.
+  void shift_up_from(size_t pos) {
+    for (size_t i = size(); i > pos; --i) {
+      if (is_set(i - 1)) {
+        emplace_at(i, std::move(*(data() + i - 1)));
+        reset(i - 1);
+      } else {
+        reset(i);
       }
+    }
+  }
+
+  void fill_from(const T& t) {
+    for (size_t i = 0; i < size(); ++i) {
+      emplace_at(i, t);
     }
   }
 
@@ -145,11 +216,14 @@ class vector_of_optional {
     /// @param index The slot index
     /// @param v The container iterated over. It must outlive the iterator.
     const_iterator(size_t index, const vector_of_optional& v)
-        : ind(index), arr(v) {}
+        : ind(index), arr(&v) {}
+
+    /// @brief Constructs a singular iterator, which may only be assigned to
+    const_iterator() = default;
 
     /// @brief Returns a handle to the current slot's value
     /// @return A pointer to the value, or nullptr if the slot is empty
-    reference operator*() const { return arr[ind]; }
+    reference operator*() const { return (*arr)[ind]; }
 
     /// @brief Returns a handle to the slot @p diff positions away
     /// @param diff The offset from this iterator
@@ -244,7 +318,7 @@ class vector_of_optional {
     /// @return true if both refer to the same slot of the same container
     friend bool operator==(const const_iterator& lhs,
                            const const_iterator& rhs) {
-      return lhs.ind == rhs.ind && &lhs.arr == &rhs.arr;
+      return lhs.ind == rhs.ind && lhs.arr == rhs.arr;
     };
 
     /// @copydoc operator==()
@@ -278,8 +352,9 @@ class vector_of_optional {
     }
 
    private:
-    size_t ind;
-    const vector_of_optional& arr;
+    size_t ind = 0;
+    // A pointer rather than a reference, so that iterators can be assigned.
+    const vector_of_optional* arr = nullptr;
   };
 
   /// @brief Constructs an empty vector with no allocation
@@ -290,12 +365,18 @@ class vector_of_optional {
   vector_of_optional(const vector_of_optional& o)
       : storages{make_storages(o.size())} {
     curr_size = o.size();
-    for (size_t i = 0; i < o.size(); ++i) {
-      if (const auto* v = o[i]) {
-        emplace_at(i, *v);
+    try {
+      for (size_t i = 0; i < o.size(); ++i) {
+        if (const auto* v = o[i]) {
+          emplace_at(i, *v);
+        }
       }
+    } catch (...) {
+      // The destructor won't run for a constructor that throws.
+      destroy_arr_elements(storages);
+      throw;
     }
-  };
+  }
 
   /// @brief Takes over the storage of @p o
   /// @param o The vector to move from. It is left empty.
@@ -386,12 +467,33 @@ class vector_of_optional {
 
   /// @brief Appends a value constructed in place as a new engaged slot
   /// @tparam ...Args The constructor argument types
-  /// @param ...args The arguments forwarded to T's constructor
+  /// @param ...args The arguments forwarded to T's constructor. They may
+  /// refer to this vector's own elements.
   /// @return A pointer to the new value
+  /// @note If the constructor throws, the vector is unchanged.
   template <typename... Args>
   T* emplace_back(Args&&... args) {
-    maybe_reallocate_and_copy(size() + 1);
-    return emplace_at(curr_size++, std::forward<Args>(args)...);
+    if constexpr (is_nullopt_v<Args...>) {
+      // An empty slot: nothing to construct.
+      maybe_reallocate_and_copy(size() + 1);
+      reset(size());
+      ++curr_size;
+      return nullptr;
+    } else if (size() < capacity()) {
+      T* const ptr = emplace_at(size(), std::forward<Args>(args)...);
+      ++curr_size;
+      return ptr;
+    } else {
+      // Build the new value in the new storage *before* moving the old
+      // values out of the current one: args may refer to one of them.
+      auto tmp_storages = make_storages(grown_capacity(size() + 1));
+      T* const ptr =
+          construct_in(tmp_storages, size(), std::forward<Args>(args)...);
+      move_elements_into(tmp_storages);
+      adopt_storages(tmp_storages);
+      ++curr_size;
+      return ptr;
+    }
   }
 
   /// @brief Replaces the slot at @p pos with a value constructed in place
@@ -400,12 +502,14 @@ class vector_of_optional {
   /// @param ...args The arguments forwarded to T's constructor
   /// @return A pointer to the new value
   /// @note This overwrites a slot; it does not shift anything, and it does
-  /// not change size().
+  /// not change size(). If the constructor throws, the slot is left empty.
   template <typename... Args>
   T* emplace_at(size_t pos, Args&&... args) {
     reset(pos);
+    T* const ptr = new (data() + pos) T(std::forward<Args>(args)...);
+    // Only mark the slot once the value exists.
     set_bit(pos);
-    return new (data() + pos) T(std::forward<Args>(args)...);
+    return ptr;
   }
 
   /// @brief Empties the slot at @p pos, destroying any value it held
@@ -421,58 +525,59 @@ class vector_of_optional {
   /// @tparam ...Args The constructor argument types
   /// @param pos The index to insert at. It must not exceed size().
   /// @param ...args The arguments forwarded to T's constructor
-  /// @return A pointer to the new value
+  /// @return A pointer to the new value, or nullptr if @p args is
+  /// std::nullopt, which inserts an empty slot
+  /// @note If this reallocates and a constructor throws, the vector is
+  /// unchanged. Without reallocating, a move that throws while shifting
+  /// leaves the vector valid but with the later slots possibly disturbed.
   template <typename... Args>
   T* emplace(size_t pos, Args&&... args) {
     const auto s = size();
     if (s == pos) return emplace_back(std::forward<Args>(args)...);
 
-    if (s + 1 <= capacity()) {
-      // If we don't need to reallocate, we can just move the data behind the
-      // new object
-      for (size_t i = s; i > pos; --i) {
-        if (is_set(i - 1)) {
-          emplace_at(i, std::move(*(data() + i - 1)));
-          reset(i - 1);
-        } else {
-          reset(i);
-        }
+    if constexpr (is_nullopt_v<Args...>) {
+      // Inserting an empty slot.
+      if (s < capacity()) {
+        shift_up_from(pos);
+      } else {
+        auto tmp_storages = make_storages(grown_capacity(s + 1));
+        move_elements_into(tmp_storages, pos);
+        adopt_storages(tmp_storages);
       }
+      ++curr_size;
+      return nullptr;
+    } else if (s < capacity()) {
+      // args may refer to an element that is about to be shifted along, so
+      // build the new value first (as std::vector::emplace does).
+      T value(std::forward<Args>(args)...);
+      shift_up_from(pos);
+      T* const ptr = emplace_at(pos, std::move(value));
+      ++curr_size;
+      return ptr;
     } else {
-      // We need to reallocate.
-      // Copy the data to the new storage, with a hole for the new object
-      auto tmp_storages = make_storages(exp_reallocation_size(s + 1));
-
-      auto to_data_range = tmp_storages.template get<DATA_STORE_IND>();
-      auto from_data_range = storages.template get<DATA_STORE_IND>();
-
-      auto to_bits_range = tmp_storages.template get<BITS_STORE_IND>();
-      auto from_bits_range = storages.template get<BITS_STORE_IND>();
-
-      for (size_t i = 0; i < s; ++i) {
-        const size_t to_pos = i + (i >= pos);
-        bool is_set = is_bit_set(i, from_bits_range);
-        misc::set_bit(to_bits_range.begin(), is_set, to_pos);
-        if (is_set) {
-          new (to_data_range.begin() + to_pos) T(std::move(from_data_range[i]));
-        }
-      }
-
-      using std::swap;
-      swap(storages, tmp_storages);
-      destroy_arr_elements(tmp_storages);
+      // Reallocating: build the new value in the new storage first (args
+      // may refer into the old one), then move the old values around it.
+      auto tmp_storages = make_storages(grown_capacity(s + 1));
+      T* const ptr =
+          construct_in(tmp_storages, pos, std::forward<Args>(args)...);
+      move_elements_into(tmp_storages, pos);
+      adopt_storages(tmp_storages);
+      ++curr_size;
+      return ptr;
     }
-
-    auto retval = emplace_at(pos, std::forward<Args>(args)...);
-    ++curr_size;
-    return retval;
   }
 
   /// @brief Assigns a copy of @p t to every slot, engaging all of them
-  /// @param t The value to copy into each slot
+  /// @param t The value to copy into each slot. It may be one of this
+  /// vector's own elements.
   void fill(const T& t) {
-    for (size_t i = 0; i < size(); ++i) {
-      emplace_at(i, t);
+    // emplace_at() destroys a slot before rebuilding it, so if t lives in
+    // this vector, work from a copy of it.
+    if (points_into_storage(std::addressof(t))) {
+      const T value(t);
+      fill_from(value);
+    } else {
+      fill_from(t);
     }
   }
 
@@ -511,6 +616,8 @@ class vector_of_optional {
   /// @brief Removes the slot at @p pos, shifting every later slot down one
   /// position
   /// @param pos The slot index. Out-of-range indices are ignored.
+  /// @note If a move throws while shifting, the vector stays valid, with
+  /// nothing leaked, but the later slots may be partly shifted.
   void erase(size_t pos) {
     if (pos >= size()) return;
 
@@ -537,6 +644,7 @@ class vector_of_optional {
 
   /// @brief Grows the capacity to at least @p s slots
   /// @param s The capacity to make room for. Smaller values are ignored.
+  /// @note If this throws, the vector is unchanged.
   void reserve(size_t s) {
     if (capacity() >= s) return;
     maybe_reallocate_and_copy_exact(s);

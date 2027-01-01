@@ -118,26 +118,30 @@ template <typename Func, typename... Args>
   return std::make_tuple(f(std::forward<Args>(args))...);
 }
 
+namespace details {
+template <typename Type, typename... Args>
+constexpr std::size_t index_of_impl() {
+  static_assert((std::is_same_v<Type, Args> + ... + 0) == 1,
+                "Type is not unique in pack");
+  std::size_t i = 0;
+  (void)((i++, std::is_same_v<Type, Args>) || ...);
+  return i - 1;
+}
+}  // namespace details
+
 /// @brief The position of a type within a parameter pack
 /// @tparam Type The type to look for. It must appear exactly once in Args.
 /// @tparam ...Args The pack to search
 template <typename Type, typename... Args>
-struct index_of {
- private:
-  constexpr static std::size_t get_ind() {
-    static_assert((std::is_same_v<Type, Args> + ...) == 1,
-                  "Type is not unique in pack");
-    std::size_t i = 0;
-    std::ignore = ((i++, std::is_same_v<Type, Args>) || ...);
-    return i - 1;
-  };
-
- public:
-  constexpr static std::size_t value = get_ind();
+struct index_of : std::integral_constant<std::size_t,
+                                         details::index_of_impl<Type, Args...>()> {
 };
 
 /// @copydoc index_of
+/// @note Declared with an explicit type rather than `auto`: GCC 12 rejects
+/// an `auto` variable template used in a member function's return type.
 template <typename Type, typename... Args>
-constexpr auto index_of_v = index_of<Type, Args...>::value;
+inline constexpr std::size_t index_of_v =
+    details::index_of_impl<Type, Args...>();
 
 }  // namespace misc

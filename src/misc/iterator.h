@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <iterator>
 #include <memory>
 #include <tuple>
@@ -47,14 +48,16 @@ class limit_back_insert_iterator {
 
  private:
   size_t lim;
-  container_type& container;
+  // A pointer rather than a reference, so that the iterator can be
+  // assigned, as output iterators must be.
+  container_type* container;
 
  public:
   /// @brief Constructs an iterator appending at most @p limit elements
   /// @param limit The maximum number of elements to append
   /// @param c The container to append to. It must outlive the iterator.
   limit_back_insert_iterator(size_t limit, Container& c)
-      : lim(limit), container(c) {}
+      : lim(limit), container(&c) {}
 
   /// @brief Appends @p value, unless the limit has been reached
   /// @param value The value to append
@@ -62,7 +65,7 @@ class limit_back_insert_iterator {
   limit_back_insert_iterator& operator=(
       const typename Container::value_type& value) {
     if (lim) {
-      container.emplace_back(value);
+      container->emplace_back(value);
       --lim;
     }
     return *this;
@@ -72,7 +75,7 @@ class limit_back_insert_iterator {
   limit_back_insert_iterator& operator=(
       typename Container::value_type&& value) {
     if (lim) {
-      container.emplace_back(std::move(value));
+      container->emplace_back(std::move(value));
       --lim;
     }
     return *this;

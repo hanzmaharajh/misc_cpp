@@ -4,14 +4,22 @@
 #include <array>
 #include <cassert>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <iterator>
 #include <list>
 #include <map>
 #include <numeric>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "always_false.h"
 #include "log2.h"
+
+namespace misc {
 
 /// @brief Which entries an LRUCache evicts first when it runs over budget
 enum class CachingStrategy : uint8_t {
@@ -284,7 +292,10 @@ class LRUCache {
                (size_t{1} << std::distance(std::begin(m_buckets), bucket_it));
       };
 
+      // Reserve up front: this is the only step here that can throw, and it
+      // must not happen once evicting has started.
       std::vector<Score> scores;
+      scores.reserve(strategy_type::NUM_BUCKETS);
 
       for (auto bucket_it = std::begin(m_buckets);
            bucket_it != std::end(m_buckets); ++bucket_it) {
@@ -327,10 +338,6 @@ class LRUCache {
   }
 
  public:
-  // When the summed total of sizes of elements in the cache exceed
-  // high_watermark, the cache will drain elements until its size is below
-  // low_watermark. The sc object is responsible for providing the size of
-  // elements.
   /// @brief Constructs an empty cache
   /// @param high_watermark The size the cache may not exceed. Going over it
   /// drains the cache down below @p low_watermark.
@@ -357,8 +364,6 @@ class LRUCache {
   /// @copydoc LRUCache(LRUCache&&)
   LRUCache& operator=(LRUCache&&) = default;
 
-  // NOTE: Although this returns a non-const pointer. The value's size will not
-  // be calculated again. Take care not to alter its size.
   /// @brief Looks up a key, marking the entry as recently used
   /// @param k The key to look up
   /// @return A pointer to the cached value, or nullptr if the key is absent
@@ -366,8 +371,6 @@ class LRUCache {
   /// is not recalculated. Take care not to alter its size.
   Value* fetch(const Key& k) { return pro_fetch(k); }
 
-  // NOTE: Although this returns a non-const ref. The value's size will not
-  // be calculated again. Take care not to alter its size.
   /// @brief Looks up a key, marking the entry as recently used
   /// @param k The key to look up
   /// @return A reference to the cached value
@@ -380,10 +383,6 @@ class LRUCache {
     throw std::out_of_range("Key not found in cache");
   }
 
-  // Returns true if inserted. False, otherwise.
-  //
-  // If an entry already exists, the cache is unchanged. The cached value is
-  // untouched. NOTE: If an element already exists, it is not "touched".
   /// @brief Inserts a key/value pair, evicting entries if that would take
   /// the cache over its high watermark
   /// @param kv The key and value to insert
@@ -392,14 +391,17 @@ class LRUCache {
   /// as recently used.
   /// @note Inserting an element larger than the high watermark evicts
   /// everything else and keeps it anyway.
+  /// @note If the size calculator or an allocation throws, the new entry is
+  /// not added, though entries evicted to make room for it stay evicted.
   std::pair<Value&, bool> insert(value_type&& kv) {
     auto& [key, value] = kv;
 
-    auto [map_it, inserted] =
-        m_keys_to_locators.try_emplace(std::move(key), ElementLocator{});
-
-    if (!inserted) {
-      return {map_it->second.bucket_it->value, false};
+    // Look the key up without adding it yet: the map must never hold an
+    // entry whose locator doesn't point at a real element.
+    auto hint = m_keys_to_locators.lower_bound(key);
+    if (hint != std::end(m_keys_to_locators) &&
+        !m_keys_to_locators.key_comp()(key, hint->first)) {
+      return {hint->second.bucket_it->value, false};
     }
 
     const auto size = m_size_calculator(value);
@@ -412,20 +414,28 @@ class LRUCache {
           size > m_low_watermark ? 0 : m_low_watermark - size;
 
       pro_evict(size_to_request);
+      // Eviction erased map entries, which may have included the hint.
+      hint = m_keys_to_locators.lower_bound(key);
     }
 
-    m_waterlevel += size;
+    const auto map_it = m_keys_to_locators.emplace_hint(hint, std::move(key),
+                                                        ElementLocator{});
+    try {
+      bucket_element_type be(std::move(value), size, map_it);
 
-    bucket_element_type be(std::move(value), size, map_it);
+      const auto bucket_ind = strategy_type::get_bucket_ind(be);
+      auto& bucket = m_buckets[bucket_ind];
 
-    const auto bucket_ind = strategy_type::get_bucket_ind(be);
-    auto& bucket = m_buckets[bucket_ind];
+      const auto element_it = bucket.emplace(std::end(bucket), std::move(be));
 
-    auto element_it = bucket.emplace(std::end(bucket), std::move(be));
+      map_it->second = {bucket_ind, element_it};
+      m_waterlevel += size;
 
-    map_it->second = {bucket_ind, element_it};
-
-    return {element_it->value, true};
+      return {element_it->value, true};
+    } catch (...) {
+      m_keys_to_locators.erase(map_it);
+      throw;
+    }
   }
 
   /// @copydoc insert(value_type&&)
@@ -433,10 +443,6 @@ class LRUCache {
     return insert(value_type{kv});
   }
 
-  // Returns the number of elements removed.
-  //
-  // NOTE: Return value can only be 1 or 0. (This follows the std::map::erase()
-  // interface.)
   /// @brief Removes the entry with the given key, if there is one
   /// @param k The key to remove
   /// @return 1 if an entry was removed, 0 if the key was absent
@@ -479,8 +485,10 @@ class LRUCache {
   [[nodiscard]] size_t size() const {
     assert(std::size(m_keys_to_locators) ==
            (std::accumulate(
-               std::begin(m_buckets), std::end(m_buckets), 0u,
+               std::begin(m_buckets), std::end(m_buckets), size_t{0},
                [](size_t i, const auto& l) { return i + std::size(l); })));
     return std::size(m_keys_to_locators);
   }
 };
+
+}  // namespace misc
