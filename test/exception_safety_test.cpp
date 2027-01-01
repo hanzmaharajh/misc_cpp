@@ -18,6 +18,7 @@
 #include <misc/vector_of_optional.h>
 
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -25,6 +26,18 @@
 #include "test.h"
 
 namespace {
+
+// The value in a slot, or nullopt if it is empty. Tests compare this rather
+// than dereferencing the slot's pointer, so a failure reports an empty slot
+// instead of crashing -- and GCC's -Wnull-dereference has nothing to flag.
+std::optional<int> value_of(const Thrower* p) {
+  if (p == nullptr) return std::nullopt;
+  return p->v;
+}
+std::optional<int> value_of(const int* p) {
+  if (p == nullptr) return std::nullopt;
+  return *p;
+}
 
 // ---------------------------------------------------------------------------
 // vector_of_optional
@@ -41,8 +54,8 @@ TEST_F(VectorOfOptionalExceptions, EmplaceBackThrowWithSpareCapacity) {
   EXPECT_THROW(v.emplace_back(3), std::runtime_error);
 
   ASSERT_EQ(v.size(), 2u);
-  EXPECT_EQ(v[0]->v, 1);
-  EXPECT_EQ(v[1]->v, 2);
+  EXPECT_EQ(value_of(v[0]), 1);
+  EXPECT_EQ(value_of(v[1]), 2);
   EXPECT_EQ(Thrower::live, 2);
 }
 
@@ -58,8 +71,8 @@ TEST_F(VectorOfOptionalExceptions, EmplaceBackThrowBuildingNewValueOnRealloc) {
 
   ASSERT_EQ(v.size(), 2u);
   EXPECT_EQ(v.capacity(), capacity);
-  EXPECT_EQ(v[0]->v, 1);
-  EXPECT_EQ(v[1]->v, 2);
+  EXPECT_EQ(value_of(v[0]), 1);
+  EXPECT_EQ(value_of(v[1]), 2);
   EXPECT_EQ(Thrower::live, 2);
 }
 
@@ -78,8 +91,8 @@ TEST_F(VectorOfOptionalExceptions, EmplaceBackThrowRelocatingOldValues) {
   // untouched.
   ASSERT_EQ(v.size(), 2u);
   EXPECT_EQ(v.capacity(), capacity);
-  EXPECT_EQ(v[0]->v, 1);
-  EXPECT_EQ(v[1]->v, 2);
+  EXPECT_EQ(value_of(v[0]), 1);
+  EXPECT_EQ(value_of(v[1]), 2);
   EXPECT_EQ(Thrower::live, 2);
 }
 
@@ -94,8 +107,8 @@ TEST_F(VectorOfOptionalExceptions, ReserveThrowLeavesVectorUnchanged) {
 
   EXPECT_EQ(v.capacity(), capacity);
   ASSERT_EQ(v.size(), 2u);
-  EXPECT_EQ(v[0]->v, 1);
-  EXPECT_EQ(v[1]->v, 2);
+  EXPECT_EQ(value_of(v[0]), 1);
+  EXPECT_EQ(value_of(v[1]), 2);
 }
 
 TEST_F(VectorOfOptionalExceptions, EmplaceAtThrowLeavesSlotEmpty) {
@@ -119,8 +132,8 @@ TEST_F(VectorOfOptionalExceptions, InsertThrowOnReallocLeavesVectorUnchanged) {
   EXPECT_THROW(v.emplace(1, 9), std::runtime_error);
 
   ASSERT_EQ(v.size(), 2u);
-  EXPECT_EQ(v[0]->v, 1);
-  EXPECT_EQ(v[1]->v, 2);
+  EXPECT_EQ(value_of(v[0]), 1);
+  EXPECT_EQ(value_of(v[1]), 2);
 }
 
 TEST_F(VectorOfOptionalExceptions, CopyConstructorThrowDoesNotLeak) {
@@ -142,7 +155,7 @@ TEST_F(VectorOfOptionalExceptions, CopyAssignThrowLeavesTargetUnchanged) {
   EXPECT_THROW(target = source, std::runtime_error);
 
   ASSERT_EQ(target.size(), 1u);
-  EXPECT_EQ(target[0]->v, 42);
+  EXPECT_EQ(value_of(target[0]), 42);
 }
 
 // ---------------------------------------------------------------------------
@@ -208,7 +221,7 @@ TEST_F(ArrayOfVariantExceptions, EmplaceThrowLeavesDefaultAlternative) {
 
   // Never valueless: the slot holds a value-initialised alternative 0.
   ASSERT_NE(a.get_if<int>(1), nullptr);
-  EXPECT_EQ(*a.get_if<int>(1), 0);
+  EXPECT_EQ(value_of(a.get_if<int>(1)), 0);
   EXPECT_EQ(Thrower::live, 0);
 }
 
@@ -232,7 +245,7 @@ TEST_F(ArrayOfVariantExceptions, CopyAssignThrowLeavesDefaults) {
 
   for (size_t i = 0; i < 3; ++i) {
     ASSERT_NE(b.get_if<int>(i), nullptr) << i;
-    EXPECT_EQ(*b.get_if<int>(i), 0);
+    EXPECT_EQ(value_of(b.get_if<int>(i)), 0);
   }
   EXPECT_EQ(Thrower::live, 3);
 }
@@ -338,7 +351,8 @@ TEST_F(DenseIndexMapExceptions, EmplaceThrowAddsNoEntry) {
 
   // The key can still be inserted afterwards.
   EXPECT_TRUE(map.emplace(5, 3).second);
-  EXPECT_EQ(map.find(5)->second.v, 3);
+  ASSERT_NE(map.find(5), map.end());
+  EXPECT_EQ(map[5].v, 3);
 }
 
 // ---------------------------------------------------------------------------

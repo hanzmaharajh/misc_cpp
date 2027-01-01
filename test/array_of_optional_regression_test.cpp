@@ -185,6 +185,7 @@ TEST(array_of_optional_regression, FillWithOwnElement) {
   a.emplace(0, std::string(50, 'x'));
   a.emplace(1, std::string(50, 'y'));
 
+  ASSERT_NE(a[1], nullptr);
   a.fill(*a[1]);
 
   for (size_t i = 0; i < a.size(); ++i) {

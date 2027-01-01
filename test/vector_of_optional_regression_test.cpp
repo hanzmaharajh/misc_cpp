@@ -383,10 +383,13 @@ TEST(vector_of_optional_regression, PushBackOwnElementWhenFull) {
   misc::vector_of_optional<std::string> v;
   v.push_back(std::string(100, 'a'));
   ASSERT_EQ(v.size(), v.capacity());
+  ASSERT_NE(v[0], nullptr);
 
   v.push_back(*v[0]);
 
   ASSERT_EQ(v.size(), 2u);
+  ASSERT_NE(v[0], nullptr);
+  ASSERT_NE(v[1], nullptr);
   EXPECT_EQ(*v[0], std::string(100, 'a'));
   EXPECT_EQ(*v[1], std::string(100, 'a'));
 }
@@ -400,9 +403,11 @@ TEST(vector_of_optional_regression, FillWithOwnElement) {
   v.push_back(std::string(50, 'y'));
   v.push_back(std::string(50, 'z'));
 
+  ASSERT_NE(v[1], nullptr);
   v.fill(*v[1]);
 
   for (size_t i = 0; i < v.size(); ++i) {
+    ASSERT_NE(v[i], nullptr) << i;
     EXPECT_EQ(*v[i], std::string(50, 'y')) << i;
   }
 }
@@ -417,9 +422,11 @@ TEST(vector_of_optional_regression, InsertOwnElement) {
     v.push_back(std::string(40, 'a'));
     v.push_back(std::string(40, 'b'));
 
+    ASSERT_NE(v[1], nullptr);
     v.emplace(0, *v[1]);
 
     ASSERT_EQ(v.size(), 3u);
+    for (size_t i = 0; i < 3; ++i) ASSERT_NE(v[i], nullptr) << i;
     EXPECT_EQ(*v[0], std::string(40, 'b')) << spare_capacity;
     EXPECT_EQ(*v[1], std::string(40, 'a')) << spare_capacity;
     EXPECT_EQ(*v[2], std::string(40, 'b')) << spare_capacity;
@@ -435,8 +442,11 @@ TEST(vector_of_optional_regression, EmplaceNulloptInsertsAnEmptySlot) {
     EXPECT_EQ(v.emplace(1, std::nullopt), nullptr);
 
     ASSERT_EQ(v.size(), 4u);
+    ASSERT_NE(v[0], nullptr);
     EXPECT_EQ(*v[0], 1);
     EXPECT_EQ(v[1], nullptr);
+    ASSERT_NE(v[2], nullptr);
+    ASSERT_NE(v[3], nullptr);
     EXPECT_EQ(*v[2], 2);
     EXPECT_EQ(*v[3], 3);
   }

@@ -65,5 +65,6 @@ TEST(variant_tagged_ptr_regression, UsesEveryTagValue) {
   EXPECT_EQ(p.index(), 0u);
   p.reset(&u);
   EXPECT_EQ(p.index(), 1u);
+  ASSERT_NE(p.get_as<std::uint16_t>(), nullptr);
   EXPECT_EQ(*p.get_as<std::uint16_t>(), 2);
 }
